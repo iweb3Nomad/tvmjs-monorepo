@@ -277,14 +277,15 @@ export class MerklePatriciaTrie {
     await this._lock.acquire()
     try {
       const appliedKey = skipKeyTransform ? key : this.appliedKey(key)
-      const { node, stack } = await this.findPath(appliedKey)
+      const { node, remaining, stack } = await this.findPath(appliedKey)
+      const keyExists = node !== null && remaining.length === 0 && node.value() !== null
 
       let ops: BatchDBOp[] = []
       // Only delete if the `key` currently has any value
-      if (this._opts.useNodePruning && node !== null) {
+      if (this._opts.useNodePruning && keyExists) {
         ops = this._createPruneDeleteOps(stack)
       }
-      if (node) {
+      if (keyExists) {
         await this._deleteNode(appliedKey, stack)
       }
       if (this._opts.useNodePruning) {
@@ -623,8 +624,8 @@ export class MerklePatriciaTrie {
    * - Deleting from a leaf: remove leaf, possibly collapse parent branch
    * - Deleting from a branch value: clear value, possibly collapse if branch has single child
    *
-   * When a branch ends up with only one child after deletion, we collapse it into
-   * an extension (or merge with parent extension) to keep the trie minimal.
+   * A branch with one child can only collapse when it has no value of its own.
+   * A branch with a value and no children becomes a leaf.
    *
    * @private
    */
@@ -687,7 +688,7 @@ export class MerklePatriciaTrie {
     const opStack: BatchDBOp[] = []
     let pathNibbles = bytesToNibbles(keyBytes)
 
-    if (parentNode === undefined) {
+    if (parentNode === undefined && lastNode instanceof LeafMPTNode) {
       this.root(this.EMPTY_TRIE_ROOT)
       return
     }
@@ -708,14 +709,15 @@ export class MerklePatriciaTrie {
     }
 
     const branchNodes: [number, NodeReferenceOrRawMPTNode][] = lastNode.getChildren()
+    const branchValue = lastNode.value()
 
-    if (branchNodes.length === 1) {
+    if (branchNodes.length === 1 && branchValue === null) {
       // add the one remaining branch node to node above it
       const branchNode = branchNodes[0][1]
       const branchNodeKey = branchNodes[0][0]
 
       // Special case where one needs to delete an extra node:
-      // In this case, after updating the branch, the branch node has just one branch left
+      // After updating the branch, it has one child and no value of its own.
       // However, this violates the trie spec; this should be converted in either an ExtensionMPTNode
       // Or a LeafMPTNode
       // Since this branch is deleted, one can thus also delete this branch from the DB
@@ -739,8 +741,17 @@ export class MerklePatriciaTrie {
         stack,
       )
       await this.saveStack(pathNibbles, stack, opStack)
+    } else if (branchNodes.length === 0 && branchValue !== null) {
+      const leafNode = new LeafMPTNode([], branchValue)
+      if (parentNode instanceof ExtensionMPTNode) {
+        leafNode.key(parentNode.key())
+      } else if (parentNode instanceof BranchMPTNode) {
+        stack.push(parentNode)
+      }
+      stack.push(leafNode)
+      await this.saveStack(pathNibbles, stack, opStack)
     } else {
-      // Branch has multiple children: just persist the updated branch
+      // Keep branches with multiple children, or one child and a prefix value.
       if (parentNode) {
         stack.push(parentNode)
       }
