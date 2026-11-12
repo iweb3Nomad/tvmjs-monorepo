@@ -88,6 +88,8 @@ export class SimpleStateManager implements StateManagerInterface {
 
   async deleteAccount(address: Address): Promise<void> {
     this.topAccountStack().set(address.toString(), undefined)
+    this.topCodeStack().delete(address.toString())
+    await this.clearStorage(address)
   }
 
   async modifyAccountFields(address: Address, accountFields: AccountFields): Promise<void> {
@@ -123,7 +125,13 @@ export class SimpleStateManager implements StateManagerInterface {
     this.topStorageStack().set(`${address.toString()}_${bytesToHex(key)}`, value)
   }
 
-  async clearStorage(): Promise<void> {}
+  async clearStorage(address: Address): Promise<void> {
+    const prefix = `${address.toString()}_`
+    const storage = this.topStorageStack()
+    for (const key of storage.keys()) {
+      if (key.startsWith(prefix)) storage.delete(key)
+    }
+  }
 
   async checkpoint(): Promise<void> {
     this.checkpointSync()

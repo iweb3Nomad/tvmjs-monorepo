@@ -38,6 +38,8 @@ export class RPCStateManager implements StateManagerInterface {
   private keccakFunction: Function
   private readonly _tokenIdExists?: RPCStateManagerOpts['tokenIdExists']
   private _tokenIdStack: Set<bigint>[] = [new Set()]
+  // A cleared account must not load untouched slots from the provider snapshot.
+  private _clearedStorageStack: Set<string>[] = [new Set()]
   public readonly common: Common
 
   constructor(opts: RPCStateManagerOpts) {
@@ -98,6 +100,7 @@ export class RPCStateManager implements StateManagerInterface {
     this._caches.clear()
     this.originalStorageCache.clear()
     this._tokenIdStack = [new Set()]
+    this._clearedStorageStack = [new Set()]
   }
 
   /**
@@ -107,13 +110,13 @@ export class RPCStateManager implements StateManagerInterface {
    * Returns an empty `Uint8Array` if the account has no associated code.
    */
   async getCode(address: Address): Promise<Uint8Array> {
-    let codeBytes = this._caches.code?.get(address)?.code
-    if (codeBytes !== undefined) return codeBytes
+    const cached = this._caches.code?.get(address)
+    if (cached !== undefined) return cached.code ?? new Uint8Array()
     const code = await fetchFromProvider(this._provider, {
       method: 'eth_getCode',
       params: [address.toString(), this._blockTag],
     })
-    codeBytes = toBytes(code)
+    const codeBytes = toBytes(code)
     this._caches.code?.put(address, codeBytes)
     return codeBytes
   }
@@ -153,6 +156,9 @@ export class RPCStateManager implements StateManagerInterface {
     if (value !== undefined) {
       return value
     }
+    if (this._clearedStorageStack[this._clearedStorageStack.length - 1].has(address.toString())) {
+      return new Uint8Array()
+    }
 
     // Retrieve storage slot from provider if not found in cache
     const storage = await fetchFromProvider(this._provider, {
@@ -184,6 +190,7 @@ export class RPCStateManager implements StateManagerInterface {
    */
   async clearStorage(address: Address): Promise<void> {
     this._caches.storage?.clearStorage(address)
+    this._clearedStorageStack[this._clearedStorageStack.length - 1].add(address.toString())
   }
 
   /**
@@ -303,7 +310,8 @@ export class RPCStateManager implements StateManagerInterface {
     if (this.DEBUG) {
       this._debug(`deleting account corresponding to ${address.toString()}`)
     }
-    this._caches.account?.del(address)
+    this._caches.deleteAccount(address)
+    this._clearedStorageStack[this._clearedStorageStack.length - 1].add(address.toString())
   }
 
   /**
@@ -324,6 +332,9 @@ export class RPCStateManager implements StateManagerInterface {
   async checkpoint(): Promise<void> {
     this._caches.checkpoint()
     this._tokenIdStack.push(new Set(this._tokenIdStack[this._tokenIdStack.length - 1]))
+    this._clearedStorageStack.push(
+      new Set(this._clearedStorageStack[this._clearedStorageStack.length - 1]),
+    )
   }
 
   /**
@@ -335,6 +346,7 @@ export class RPCStateManager implements StateManagerInterface {
   async commit(): Promise<void> {
     this._caches.commit()
     this._tokenIdStack.splice(-2, 1)
+    this._clearedStorageStack.splice(-2, 1)
   }
 
   /**
@@ -346,6 +358,7 @@ export class RPCStateManager implements StateManagerInterface {
   async revert(): Promise<void> {
     this._caches.revert()
     this._tokenIdStack.pop()
+    this._clearedStorageStack.pop()
   }
 
   async flush(): Promise<void> {
