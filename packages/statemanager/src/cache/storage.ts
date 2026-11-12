@@ -20,6 +20,7 @@ type StorageCacheMap = Map<string, Uint8Array>
 export class StorageCache extends Cache {
   _lruCache: LRUCache<string, StorageCacheMap> | undefined
   _orderedMapCache: OrderedMap<string, StorageCacheMap> | undefined
+  private _evicted = new Map<string, StorageCacheMap>()
 
   /**
    * Diff cache collecting the state of the cache
@@ -38,6 +39,15 @@ export class StorageCache extends Cache {
       this._lruCache = new LRUCache({
         max: opts.size,
         updateAgeOnGet: true,
+        dispose: (value, addressHex, reason) => {
+          if (reason !== 'evict') return
+          for (const keyHex of value.keys()) {
+            if (this._dirtyKeys.has(`${addressHex}:${keyHex}`)) {
+              this._evicted.set(addressHex, value)
+              break
+            }
+          }
+        },
       })
     } else {
       this._orderedMapCache = new OrderedMap()
@@ -50,25 +60,27 @@ export class StorageCache extends Cache {
     }
   }
 
+  private _getStorageMap(addressHex: string): StorageCacheMap | undefined {
+    return this._lruCache
+      ? (this._lruCache.get(addressHex) ?? this._evicted.get(addressHex))
+      : this._orderedMapCache!.getElementByKey(addressHex)
+  }
+
+  private _setStorageMap(addressHex: string, storage: StorageCacheMap): void {
+    if (this._lruCache) {
+      this._evicted.delete(addressHex)
+      this._lruCache.set(addressHex, storage)
+    } else {
+      this._orderedMapCache!.setElement(addressHex, storage)
+    }
+  }
+
   _saveCachePreState(addressHex: string, keyHex: string) {
     const addressStoragePreState = this._diffCache[this._checkpoints].get(addressHex)
     const diffStorageMap: DiffStorageCacheMap = addressStoragePreState ?? new Map()
 
     if (!diffStorageMap.has(keyHex)) {
-      let oldStorageMap: StorageCacheMap | undefined
-      let oldStorage: Uint8Array | undefined = undefined
-      if (this._lruCache) {
-        oldStorageMap = this._lruCache!.get(addressHex)
-        if (oldStorageMap) {
-          oldStorage = oldStorageMap.get(keyHex)
-        }
-      } else {
-        oldStorageMap = this._orderedMapCache!.getElementByKey(addressHex)
-        if (oldStorageMap) {
-          oldStorage = oldStorageMap.get(keyHex)
-        }
-      }
-      diffStorageMap.set(keyHex, oldStorage)
+      diffStorageMap.set(keyHex, this._getStorageMap(addressHex)?.get(keyHex))
       this._diffCache[this._checkpoints].set(addressHex, diffStorageMap)
     }
   }
@@ -93,21 +105,9 @@ export class StorageCache extends Cache {
         }`,
       )
     }
-    if (this._lruCache) {
-      let storageMap = this._lruCache!.get(addressHex)
-      if (!storageMap) {
-        storageMap = new Map()
-      }
-      storageMap.set(keyHex, value)
-      this._lruCache!.set(addressHex, storageMap)
-    } else {
-      let storageMap = this._orderedMapCache!.getElementByKey(addressHex)
-      if (!storageMap) {
-        storageMap = new Map()
-      }
-      storageMap.set(keyHex, value)
-      this._orderedMapCache!.setElement(addressHex, storageMap)
-    }
+    const storageMap = this._getStorageMap(addressHex) ?? new Map()
+    storageMap.set(keyHex, value)
+    this._setStorageMap(addressHex, storageMap)
     this._stats.writes += 1
   }
 
@@ -126,12 +126,7 @@ export class StorageCache extends Cache {
       this._debug(`Get storage for ${addressHex}`)
     }
 
-    let storageMap: StorageCacheMap | undefined
-    if (this._lruCache) {
-      storageMap = this._lruCache!.get(addressHex)
-    } else {
-      storageMap = this._orderedMapCache!.getElementByKey(addressHex)
-    }
+    const storageMap = this._getStorageMap(addressHex)
     this._stats.reads += 1
     if (storageMap) {
       this._stats.hits += 1
@@ -152,21 +147,9 @@ export class StorageCache extends Cache {
     if (this.DEBUG) {
       this._debug(`Delete storage for ${addressHex}: ${keyHex}`)
     }
-    if (this._lruCache) {
-      let storageMap = this._lruCache!.get(addressHex)
-      if (!storageMap) {
-        storageMap = new Map()
-      }
-      storageMap.set(keyHex, hexToBytes('0x80'))
-      this._lruCache!.set(addressHex, storageMap)
-    } else {
-      let storageMap = this._orderedMapCache!.getElementByKey(addressHex)
-      if (!storageMap) {
-        storageMap = new Map()
-      }
-      storageMap.set(keyHex, hexToBytes('0x80'))
-      this._orderedMapCache!.setElement(addressHex, storageMap)
-    }
+    const storageMap = this._getStorageMap(addressHex) ?? new Map()
+    storageMap.set(keyHex, hexToBytes('0x80'))
+    this._setStorageMap(addressHex, storageMap)
 
     this._stats.deletions += 1
   }
@@ -177,20 +160,14 @@ export class StorageCache extends Cache {
    */
   clearStorage(address: Address): void {
     const addressHex = bytesToUnprefixedHex(address.bytes)
-    const storageMap = this._lruCache
-      ? this._lruCache.get(addressHex)
-      : this._orderedMapCache!.getElementByKey(addressHex)
+    const storageMap = this._getStorageMap(addressHex)
     if (storageMap !== undefined) {
       for (const keyHex of storageMap.keys()) {
         this._saveCachePreState(addressHex, keyHex)
         this._setDirty(`${addressHex}:${keyHex}`, false)
       }
     }
-    if (this._lruCache) {
-      this._lruCache!.set(addressHex, new Map())
-    } else {
-      this._orderedMapCache!.setElement(addressHex, new Map())
-    }
+    this._setStorageMap(addressHex, new Map())
   }
 
   /**
@@ -206,12 +183,7 @@ export class StorageCache extends Cache {
 
     for (const cacheKey of this._dirtyKeys) {
       const [addressHex, keyHex] = cacheKey.split(':')
-      let storageMap: StorageCacheMap | undefined
-      if (this._lruCache) {
-        storageMap = this._lruCache!.get(addressHex)
-      } else {
-        storageMap = this._orderedMapCache!.getElementByKey(addressHex)
-      }
+      const storageMap = this._getStorageMap(addressHex)
 
       if (storageMap !== undefined) {
         // A pending outer value must survive eviction before this checkpoint reverts.
@@ -224,6 +196,7 @@ export class StorageCache extends Cache {
       }
     }
     this._clearDirty()
+    this._evicted.clear()
     if (this._checkpoints === 0) {
       this._diffCache[0].clear()
     }
@@ -247,27 +220,13 @@ export class StorageCache extends Cache {
       for (const entry of diffStorageMap.entries()) {
         const keyHex = entry[0]
         const value = entry[1]
-        if (this._lruCache) {
-          const storageMap = this._lruCache.get(addressHex) ?? new Map()
-          if (value === undefined) {
-            // Value is known not to be in the cache before
-            // -> delete from cache
-            storageMap.delete(keyHex)
-          } else {
-            // Value is known to be in the cache before
-            // (being either some storage value or the RLP-encoded empty Uint8Array)
-            storageMap.set(keyHex, value)
-          }
-          this._lruCache.set(addressHex, storageMap)
+        const storageMap = this._getStorageMap(addressHex) ?? new Map()
+        if (value === undefined) {
+          storageMap.delete(keyHex)
         } else {
-          const storageMap = this._orderedMapCache!.getElementByKey(addressHex) ?? new Map()
-          if (!value) {
-            storageMap.delete(keyHex)
-          } else {
-            storageMap.set(keyHex, value)
-          }
-          this._orderedMapCache!.setElement(addressHex, storageMap)
+          storageMap.set(keyHex, value)
         }
+        this._setStorageMap(addressHex, storageMap)
       }
     }
   }
@@ -352,6 +311,7 @@ export class StorageCache extends Cache {
    */
   clear(): void {
     this._clearDirty()
+    this._evicted.clear()
     if (this.DEBUG) {
       this._debug(`Clear cache`)
     }
@@ -368,12 +328,6 @@ export class StorageCache extends Cache {
    * @returns {StorageCacheMap | undefined} - The storage values for the `account` or undefined if the `account` is not in the cache
    */
   dump(address: Address): StorageCacheMap | undefined {
-    let storageMap
-    if (this._lruCache) {
-      storageMap = this._lruCache!.get(bytesToUnprefixedHex(address.bytes))
-    } else {
-      storageMap = this._orderedMapCache?.getElementByKey(bytesToUnprefixedHex(address.bytes))
-    }
-    return storageMap
+    return this._getStorageMap(bytesToUnprefixedHex(address.bytes))
   }
 }

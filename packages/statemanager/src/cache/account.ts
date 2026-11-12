@@ -1,5 +1,5 @@
 import { OrderedMap } from '@js-sdsl/ordered-map'
-import { bytesToUnprefixedHex } from '@tvmjs/util'
+import { EthereumJSErrorWithoutCode, bytesToUnprefixedHex } from '@tvmjs/util'
 import debugDefault from 'debug'
 import { LRUCache } from 'lru-cache'
 
@@ -21,6 +21,7 @@ type AccountCacheElement = {
 export class AccountCache extends Cache {
   _lruCache: LRUCache<string, AccountCacheElement> | undefined
   _orderedMapCache: OrderedMap<string, AccountCacheElement> | undefined
+  private _evicted = new Map<string, AccountCacheElement>()
 
   /**
    * Diff cache collecting the state of the cache
@@ -38,6 +39,9 @@ export class AccountCache extends Cache {
       this._lruCache = new LRUCache({
         max: opts.size,
         updateAgeOnGet: true,
+        dispose: (value, key, reason) => {
+          if (reason === 'evict' && this._dirtyKeys.has(key)) this._evicted.set(key, value)
+        },
       })
     } else {
       this._orderedMapCache = new OrderedMap()
@@ -47,16 +51,25 @@ export class AccountCache extends Cache {
     this._debug = debugDefault('statemanager:cache:account')
   }
 
+  private _getElement(key: string): AccountCacheElement | undefined {
+    return this._lruCache
+      ? (this._lruCache.get(key) ?? this._evicted.get(key))
+      : this._orderedMapCache!.getElementByKey(key)
+  }
+
+  private _setElement(key: string, value: AccountCacheElement): void {
+    if (this._lruCache) {
+      this._evicted.delete(key)
+      this._lruCache.set(key, value)
+    } else {
+      this._orderedMapCache!.setElement(key, value)
+    }
+  }
+
   _saveCachePreState(cacheKeyHex: string) {
     const diffMap = this._diffCache[this._checkpoints]
     if (!diffMap.has(cacheKeyHex)) {
-      let oldElem: AccountCacheElement | undefined
-      if (this._lruCache) {
-        oldElem = this._lruCache!.get(cacheKeyHex)
-      } else {
-        oldElem = this._orderedMapCache!.getElementByKey(cacheKeyHex)
-      }
-      diffMap.set(cacheKeyHex, oldElem)
+      diffMap.set(cacheKeyHex, this._getElement(cacheKeyHex))
     }
   }
 
@@ -86,11 +99,7 @@ export class AccountCache extends Cache {
     if (this.DEBUG) {
       this._debug(`Put account ${addressHex}`)
     }
-    if (this._lruCache) {
-      this._lruCache!.set(addressHex, elem)
-    } else {
-      this._orderedMapCache!.setElement(addressHex, elem)
-    }
+    this._setElement(addressHex, elem)
     this._stats.writes += 1
   }
 
@@ -105,12 +114,7 @@ export class AccountCache extends Cache {
       this._debug(`Get account ${addressHex}`)
     }
 
-    let elem: AccountCacheElement | undefined
-    if (this._lruCache) {
-      elem = this._lruCache!.get(addressHex)
-    } else {
-      elem = this._orderedMapCache!.getElementByKey(addressHex)
-    }
+    const elem = this._getElement(addressHex)
     this._stats.reads += 1
     if (elem) {
       this._stats.hits += 1
@@ -130,15 +134,7 @@ export class AccountCache extends Cache {
     if (this.DEBUG) {
       this._debug(`Delete account ${addressHex}`)
     }
-    if (this._lruCache) {
-      this._lruCache!.set(addressHex, {
-        accountRLP: undefined,
-      })
-    } else {
-      this._orderedMapCache!.setElement(addressHex, {
-        accountRLP: undefined,
-      })
-    }
+    this._setElement(addressHex, { accountRLP: undefined })
 
     this._stats.deletions += 1
   }
@@ -155,20 +151,16 @@ export class AccountCache extends Cache {
     const items: [string, AccountCacheElement][] = []
 
     for (const cacheKeyHex of this._dirtyKeys) {
-      let elem: AccountCacheElement | undefined
-      if (this._lruCache) {
-        elem = this._lruCache!.get(cacheKeyHex)
-      } else {
-        elem = this._orderedMapCache!.getElementByKey(cacheKeyHex)
+      const elem = this._getElement(cacheKeyHex)
+      if (elem === undefined) {
+        throw EthereumJSErrorWithoutCode('internal error: pending account should be defined')
       }
-
-      if (elem !== undefined) {
-        // A pending outer value must survive eviction before this checkpoint reverts.
-        if (this._checkpoints > 0) this._saveCachePreState(cacheKeyHex)
-        items.push([cacheKeyHex, elem])
-      }
+      // A pending outer value must survive eviction before this checkpoint reverts.
+      if (this._checkpoints > 0) this._saveCachePreState(cacheKeyHex)
+      items.push([cacheKeyHex, elem])
     }
     this._clearDirty()
+    this._evicted.clear()
     if (this._checkpoints === 0) {
       this._diffCache[0].clear()
     }
@@ -189,16 +181,13 @@ export class AccountCache extends Cache {
       const elem = entry[1]
       if (elem === undefined) {
         if (this._lruCache) {
+          this._evicted.delete(addressHex)
           this._lruCache!.delete(addressHex)
         } else {
           this._orderedMapCache!.eraseElementByKey(addressHex)
         }
       } else {
-        if (this._lruCache) {
-          this._lruCache!.set(addressHex, elem)
-        } else {
-          this._orderedMapCache!.setElement(addressHex, elem)
-        }
+        this._setElement(addressHex, elem)
       }
     }
   }
@@ -270,6 +259,7 @@ export class AccountCache extends Cache {
    */
   clear(): void {
     this._clearDirty()
+    this._evicted.clear()
     if (this.DEBUG) {
       this._debug(`Clear cache`)
     }

@@ -233,5 +233,53 @@ describe.each([CacheType.ORDERED_MAP, CacheType.LRU])(
       assert.deepEqual(await readState(state), committed)
       assert.deepEqual(await state.getStateRoot(), root)
     })
+
+    it('persists pending writes even when they exceed the configured cache capacity', async () => {
+      const { state, trie } = await setup(1)
+      const expected = new MerkleStateManager()
+      const targets = [address, otherAddress, new Address(new Uint8Array(20).fill(3))]
+      for (const [index, target] of targets.entries()) {
+        await writeState(state, index + 2, target)
+        await writeState(expected, index + 2, target)
+      }
+
+      assert.deepEqual(await state.getStateRoot(), await expected.getStateRoot())
+      const reader = new MerkleStateManager({ trie })
+      for (const target of targets) {
+        assert.deepEqual(await readState(state, target), await readState(expected, target))
+        assert.deepEqual(await readState(reader, target), await readState(expected, target))
+      }
+    })
+
+    it.each(['commit', 'revert'] as const)(
+      'restores pending writes beyond capacity after an inner flush and %s',
+      async (operation) => {
+        const { state, trie, root, initial } = await setup(1)
+        const thirdAddress = new Address(new Uint8Array(20).fill(3))
+        await state.checkpoint()
+        await writeState(state, 2)
+        await writeState(state, 3, otherAddress)
+        await state.checkpoint()
+        await writeState(state, 4)
+        await writeState(state, 5, thirdAddress)
+        await state.flush()
+        await state[operation]()
+
+        const expected = new MerkleStateManager()
+        await writeState(expected, operation === 'commit' ? 4 : 2)
+        await writeState(expected, 3, otherAddress)
+        if (operation === 'commit') await writeState(expected, 5, thirdAddress)
+        assert.deepEqual(await state.getStateRoot(), await expected.getStateRoot())
+        const reader = new MerkleStateManager({ trie })
+        for (const target of [address, otherAddress, thirdAddress]) {
+          assert.deepEqual(await readState(reader, target), await readState(expected, target))
+        }
+        await state.revert()
+        assert.deepEqual(await readState(state), initial)
+        assert.deepEqual(await state.getStateRoot(), root)
+        assert.isUndefined(await state.getAccount(otherAddress))
+        assert.isUndefined(await state.getAccount(thirdAddress))
+      },
+    )
   },
 )
