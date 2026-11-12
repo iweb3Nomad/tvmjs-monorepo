@@ -7,7 +7,7 @@ import {
   randomBytes,
   setLengthLeft,
 } from '@tvmjs/util'
-import { assert, describe, it } from 'vitest'
+import { assert, describe, expect, it } from 'vitest'
 
 import { MerklePatriciaTrie, createMerkleProof, verifyMerkleRangeProof } from '../../src/index.ts'
 
@@ -98,6 +98,40 @@ async function verify(
     [...(await createMerkleProof(trie, startKey)), ...(await createMerkleProof(trie, endKey))],
   )
 }
+
+describe.each([
+  { name: 'single leaf root', prefix: '', suffixes: ['15'], valueSize: 2 },
+  { name: 'branch with embedded leaves', prefix: '', suffixes: ['00', '15'], valueSize: 2 },
+  { name: 'branch with hashed leaves', prefix: '', suffixes: ['00', '15'], valueSize: 40 },
+  { name: 'shared extension', prefix: '1234', suffixes: ['00', '15'], valueSize: 40 },
+  { name: '32-byte keys', prefix: 'ab'.repeat(31), suffixes: ['00', '15'], valueSize: 40 },
+])('zero element range proofs: $name', ({ prefix, suffixes, valueSize }) => {
+  async function verifyEmptyRange(suffix: string) {
+    const trie = new MerklePatriciaTrie()
+    for (const [index, key] of suffixes.entries()) {
+      await trie.put(hexToBytes(`0x${prefix}${key}`), new Uint8Array(valueSize).fill(index + 1))
+    }
+    const firstKey = hexToBytes(`0x${prefix}${suffix}`)
+    const proof = await createMerkleProof(trie, firstKey)
+    return verifyMerkleRangeProof(trie.root(), firstKey, null, [], [], proof)
+  }
+
+  it('rejects an empty range when a greater leaf exists', async () => {
+    await expect(verifyEmptyRange('12')).rejects.toThrow(
+      'invalid zero element proof: value mismatch',
+    )
+  })
+
+  it('rejects an empty range when its boundary is an existing leaf', async () => {
+    await expect(verifyEmptyRange('15')).rejects.toThrow(
+      'invalid zero element proof: value mismatch',
+    )
+  })
+
+  it('accepts an empty range beyond the greatest leaf', async () => {
+    assert.strictEqual(await verifyEmptyRange('18'), false)
+  })
+})
 
 describe('simple merkle range proofs generation and verification', () => {
   it('create a range proof and verify it', async () => {
