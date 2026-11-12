@@ -687,12 +687,15 @@ export class BinaryTree {
    * being deactivated.
    *
    * @param includeCheckpoints - If true and during a checkpoint, the copy will contain the checkpointing metadata and will use the same scratch as underlying db.
+   * If false, the copy uses the state before the outermost pending checkpoint.
    */
   shallowCopy(includeCheckpoints = true): BinaryTree {
+    const root =
+      !includeCheckpoints && this.hasCheckpoints() ? this._db.checkpoints[0].root : this.root()
     const tree = new BinaryTree({
       ...this._opts,
       db: this._db.db.shallowCopy(),
-      root: this.root(),
+      root,
       cacheSize: 0,
     })
     if (includeCheckpoints && this.hasCheckpoints()) {
@@ -765,6 +768,9 @@ export class BinaryTree {
    * Flushes all checkpoints, restoring the initial checkpoint state.
    */
   flushCheckpoints() {
+    if (this.hasCheckpoints()) {
+      this.root(this._db.checkpoints[0].root)
+    }
     this._db.checkpoints = []
   }
 

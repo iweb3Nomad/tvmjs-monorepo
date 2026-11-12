@@ -928,12 +928,15 @@ export class MerklePatriciaTrie {
    * explicitly setting `cacheSize` as an option on the method.
    *
    * @param includeCheckpoints - If true and during a checkpoint, the copy will contain the checkpointing metadata and will use the same scratch as underlying db.
+   * If false, the copy uses the state before the outermost pending checkpoint.
    */
   shallowCopy(includeCheckpoints = true, opts?: TrieShallowCopyOpts): MerklePatriciaTrie {
+    const root =
+      !includeCheckpoints && this.hasCheckpoints() ? this._db.checkpoints[0].root : this.root()
     const trie = new MerklePatriciaTrie({
       ...this._opts,
       db: this._db.db.shallowCopy(),
-      root: this.root(),
+      root,
       cacheSize: 0,
       ...(opts ?? {}),
     })
@@ -1071,6 +1074,9 @@ export class MerklePatriciaTrie {
   flushCheckpoints() {
     this.DEBUG &&
       this.debug(`Deleting ${this._db.checkpoints.length} checkpoints.`, ['flush_checkpoints'])
+    if (this.hasCheckpoints()) {
+      this.root(this._db.checkpoints[0].root)
+    }
     this._db.checkpoints = []
   }
 
