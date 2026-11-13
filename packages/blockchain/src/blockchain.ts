@@ -421,9 +421,13 @@ export class Blockchain implements BlockchainInterface {
           )
         }
 
-        if (this._validateBlocks && !isGenesis && item instanceof Block) {
-          // this calls into `getBlock`, which is why we cannot lock yet
-          await this.validateBlock(block)
+        if (this._validateBlocks && !isGenesis) {
+          if (item instanceof Block) {
+            // this calls into `getBlock`, which is why we cannot lock yet
+            await this.validateBlock(block)
+          } else {
+            await this.validateHeader(header)
+          }
         }
 
         if (this._validateConsensus) {
