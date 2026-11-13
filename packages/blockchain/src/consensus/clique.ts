@@ -16,6 +16,7 @@ import {
   TypeOutput,
   bigIntToBytes,
   bytesToBigInt,
+  bytesToHex,
   equalsBytes,
   hexToBytes,
   isDebugEnabled,
@@ -60,6 +61,18 @@ type CliqueLatestVotes = CliqueVote[]
 // Clique Block Signer
 type CliqueBlockSigner = [blockNumber: bigint, signer: Address]
 type CliqueLatestBlockSigners = CliqueBlockSigner[]
+
+export interface CliqueSnapshot {
+  blockNumber: bigint
+  blockHash: Uint8Array
+  signers: Address[]
+  votes: CliqueVote[]
+  blockSigners: CliqueBlockSigner[]
+}
+
+function cloneCliqueVote(v: CliqueVote): CliqueVote {
+  return [v[0], [v[1][0], v[1][1], new Uint8Array(v[1][2])]]
+}
 
 /**
  * This class encapsulates Clique-related consensus functionality when used with the Blockchain class.
@@ -119,6 +132,13 @@ export class CliqueConsensus implements Consensus {
    */
   public _cliqueLatestBlockSigners: CliqueLatestBlockSigners = []
 
+  /**
+   * Consensus snapshots indexed by block hash in hex format.
+   * Preserves state across reorgs so uncast votes and destructive vote filters
+   * can be rolled back to the exact common ancestor state.
+   */
+  public _cliqueSnapshots: Map<string, CliqueSnapshot> = new Map()
+
   DEBUG: boolean // Guard for debug logs
   constructor() {
     // Skip DEBUG calls unless 'tvmjs' included in environmental DEBUG variables
@@ -146,6 +166,22 @@ export class CliqueConsensus implements Consensus {
       )
     }
     this._cliqueLatestBlockSigners = await this.getCliqueLatestBlockSigners()
+
+    try {
+      const headHeader = await this.blockchain?.getCanonicalHeadHeader()
+      if (headHeader) {
+        const headHash = bytesToHex(headHeader.hash())
+        this._cliqueSnapshots.set(headHash, {
+          blockNumber: headHeader.number,
+          blockHash: headHeader.hash(),
+          signers: this.cliqueActiveSigners(headHeader.number + BIGINT_1),
+          votes: this._cliqueLatestVotes.map(cloneCliqueVote),
+          blockSigners: this._cliqueLatestBlockSigners.map((s) => [s[0], s[1]]),
+        })
+      }
+    } catch {
+      // Ignored if DB empty or not initialized yet
+    }
   }
 
   async genesisInit(genesisBlock: Block): Promise<void> {
@@ -222,7 +258,7 @@ export class CliqueConsensus implements Consensus {
     const { header } = block
     const commonAncestorNumber = commonAncestor?.number
     if (commonAncestorNumber !== undefined) {
-      await this._cliqueDeleteSnapshots(commonAncestorNumber + BIGINT_1)
+      await this._cliqueDeleteSnapshots(commonAncestorNumber + BIGINT_1, commonAncestor)
       for (let number = commonAncestorNumber + BigInt(1); number <= header.number; number++) {
         const canonicalHeader = await this.blockchain!.getCanonicalHeader(number)
         await this._cliqueBuildSnapshots(canonicalHeader)
@@ -236,13 +272,20 @@ export class CliqueConsensus implements Consensus {
    * @hidden
    */
   private async cliqueSaveGenesisSigners(genesisBlock: Block) {
-    const genesisSignerState: CliqueSignerState = [
-      BIGINT_0,
-      cliqueEpochTransitionSigners(genesisBlock.header),
-    ]
+    const genesisSigners = cliqueEpochTransitionSigners(genesisBlock.header)
+    const genesisSignerState: CliqueSignerState = [BIGINT_0, genesisSigners]
     await this.cliqueUpdateSignerStates(genesisSignerState)
     this.DEBUG && debug(`[Block 0] Genesis block -> update signer states`)
     await this.cliqueUpdateVotes()
+
+    const genesisHash = bytesToHex(genesisBlock.hash())
+    this._cliqueSnapshots.set(genesisHash, {
+      blockNumber: BIGINT_0,
+      blockHash: genesisBlock.hash(),
+      signers: [...genesisSigners],
+      votes: [],
+      blockSigners: [],
+    })
   }
 
   /**
@@ -526,24 +569,76 @@ export class CliqueConsensus implements Consensus {
 
   /**
    * Remove clique snapshots starting from the specified blockNumber (inclusive).
+   * When commonAncestor is provided, restores consensus state from the snapshot at commonAncestor.
    * @param firstDeletedBlockNumber - the first block number to delete
+   * @param commonAncestor - the common ancestor header if rolling back during reorg
    * @hidden
    */
-  private async _cliqueDeleteSnapshots(firstDeletedBlockNumber: bigint) {
-    // remove blockNumber from clique snapshots
-    // (latest signer states, latest votes, latest block signers)
-    this._cliqueLatestSignerStates = this._cliqueLatestSignerStates.filter(
-      (s) => s[0] < firstDeletedBlockNumber,
-    )
-    await this.cliqueUpdateSignerStates()
+  private async _cliqueDeleteSnapshots(
+    firstDeletedBlockNumber: bigint,
+    commonAncestor?: BlockHeader,
+  ) {
+    if (commonAncestor) {
+      const ancestorHash = bytesToHex(commonAncestor.hash())
+      const ancestorSnapshot = this._cliqueSnapshots.get(ancestorHash)
+      if (ancestorSnapshot) {
+        this._cliqueLatestVotes = ancestorSnapshot.votes.map(cloneCliqueVote)
+        this._cliqueLatestBlockSigners = ancestorSnapshot.blockSigners.map((s) => [s[0], s[1]])
+        this._cliqueLatestSignerStates = this._cliqueLatestSignerStates.filter(
+          (s) => s[0] <= commonAncestor.number,
+        )
+        if (
+          this._cliqueLatestSignerStates.length === 0 ||
+          this._cliqueLatestSignerStates[this._cliqueLatestSignerStates.length - 1][0] <
+            commonAncestor.number
+        ) {
+          this._cliqueLatestSignerStates.push([
+            commonAncestor.number,
+            [...ancestorSnapshot.signers],
+          ])
+        }
+        await this.cliqueUpdateSignerStates()
+        await this.cliqueUpdateVotes()
+        await this.cliqueUpdateLatestBlockSigners()
+      } else {
+        this._cliqueLatestSignerStates = this._cliqueLatestSignerStates.filter(
+          (s) => s[0] < firstDeletedBlockNumber,
+        )
+        await this.cliqueUpdateSignerStates()
 
-    this._cliqueLatestVotes = this._cliqueLatestVotes.filter((v) => v[0] < firstDeletedBlockNumber)
-    await this.cliqueUpdateVotes()
+        this._cliqueLatestVotes = this._cliqueLatestVotes.filter(
+          (v) => v[0] < firstDeletedBlockNumber,
+        )
+        await this.cliqueUpdateVotes()
 
-    this._cliqueLatestBlockSigners = this._cliqueLatestBlockSigners.filter(
-      (s) => s[0] < firstDeletedBlockNumber,
-    )
-    await this.cliqueUpdateLatestBlockSigners()
+        this._cliqueLatestBlockSigners = this._cliqueLatestBlockSigners.filter(
+          (s) => s[0] < firstDeletedBlockNumber,
+        )
+        await this.cliqueUpdateLatestBlockSigners()
+      }
+    } else {
+      this._cliqueLatestSignerStates = this._cliqueLatestSignerStates.filter(
+        (s) => s[0] < firstDeletedBlockNumber,
+      )
+      await this.cliqueUpdateSignerStates()
+
+      this._cliqueLatestVotes = this._cliqueLatestVotes.filter(
+        (v) => v[0] < firstDeletedBlockNumber,
+      )
+      await this.cliqueUpdateVotes()
+
+      this._cliqueLatestBlockSigners = this._cliqueLatestBlockSigners.filter(
+        (s) => s[0] < firstDeletedBlockNumber,
+      )
+      await this.cliqueUpdateLatestBlockSigners()
+    }
+
+    // Prune snapshots for deleted blocks
+    for (const [hashHex, snap] of this._cliqueSnapshots.entries()) {
+      if (snap.blockNumber >= firstDeletedBlockNumber) {
+        this._cliqueSnapshots.delete(hashHex)
+      }
+    }
   }
 
   /**
@@ -640,10 +735,31 @@ export class CliqueConsensus implements Consensus {
    * @hidden
    */
   private async _cliqueBuildSnapshots(header: BlockHeader) {
-    if (!cliqueIsEpochTransition(header)) {
+    if (cliqueIsEpochTransition(header)) {
+      this._cliqueLatestVotes = []
+      await this.cliqueUpdateVotes()
+    } else {
       await this.cliqueUpdateVotes(header)
     }
     await this.cliqueUpdateLatestBlockSigners(header)
+
+    const headerHash = bytesToHex(header.hash())
+    this._cliqueSnapshots.set(headerHash, {
+      blockNumber: header.number,
+      blockHash: header.hash(),
+      signers: [...this.cliqueActiveSigners(header.number + BIGINT_1)],
+      votes: this._cliqueLatestVotes.map(cloneCliqueVote),
+      blockSigners: this._cliqueLatestBlockSigners.map((s) => [s[0], s[1]]),
+    })
+
+    if (this._cliqueSnapshots.size > this.CLIQUE_SIGNER_HISTORY_BLOCK_LIMIT * 2) {
+      const minBlock = header.number - BigInt(this.CLIQUE_SIGNER_HISTORY_BLOCK_LIMIT)
+      for (const [hashHex, snap] of this._cliqueSnapshots.entries()) {
+        if (snap.blockNumber < minBlock && snap.blockNumber !== BIGINT_0) {
+          this._cliqueSnapshots.delete(hashHex)
+        }
+      }
+    }
   }
 
   /**

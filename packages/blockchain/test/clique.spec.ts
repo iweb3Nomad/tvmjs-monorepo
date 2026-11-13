@@ -1042,6 +1042,58 @@ describe('Clique: Vote withdrawal', () => {
       'D must be authorized with true majority',
     )
   })
+
+  it('Clique Voting: Vote uncast followed by reorg restores prior valid vote', async () => {
+    // 3 initial signers: A, B, C. Limit = 2.
+    const { blocks, blockchain } = await initWithSigners([SIGNER_A, SIGNER_B, SIGNER_C])
+    const genesis = blocks[0]
+
+    // Block 1 (B): votes AUTH D
+    const b1 = getBlock(blockchain, genesis, SIGNER_B, [SIGNER_D, true])
+    await blockchain.putBlock(b1)
+    blocks.push(b1)
+
+    // Block 2 (C): normal block
+    const b2 = getBlock(blockchain, b1, SIGNER_C)
+    await blockchain.putBlock(b2)
+    blocks.push(b2)
+
+    // Block 3 (B on old branch): votes DROP D (withdraws/uncasts AUTH D)
+    const old3 = getBlock(blockchain, b2, SIGNER_B, [SIGNER_D, false])
+    await blockchain.putBlock(old3)
+
+    const consensus = blockchain.consensus as CliqueConsensus
+    // At old3, B's AUTH vote on D was uncast
+    assert.isFalse(
+      consensus._cliqueLatestVotes.some(
+        (v) => v[1][0].equals(SIGNER_B.address) && v[1][1].equals(SIGNER_D.address),
+      ),
+      'B vote on D was withdrawn at block 3',
+    )
+
+    // New branch from b2: Block 3 (A): in-turn block (diff=2) with no vote -> reorgs out old3
+    const new3 = getBlock(blockchain, b2, SIGNER_A)
+    await blockchain.putBlock(new3)
+    assert.strictEqual(new3.header.difficulty, 2n)
+    assert.deepEqual((await blockchain.getCanonicalHeadBlock()).hash(), new3.hash())
+
+    // B's AUTH D vote from block 1 must be restored upon reorg to common ancestor b2!
+    const restoredVoteFromB = consensus._cliqueLatestVotes.some(
+      (v) => v[1][0].equals(SIGNER_B.address) && v[1][1].equals(SIGNER_D.address),
+    )
+    assert.isTrue(restoredVoteFromB, 'B vote AUTH D from block 1 must be restored after reorg')
+
+    // Block 4 on new branch (C): votes AUTH D
+    const new4 = getBlock(blockchain, new3, SIGNER_C, [SIGNER_D, true])
+    await blockchain.putBlock(new4)
+
+    // Since B's vote was restored (1) and C voted AUTH D (1), D reaches limit 2 and is authorized!
+    const activeSigners = consensus.cliqueActiveSigners(5n)
+    assert.isTrue(
+      activeSigners.some((s) => s.equals(SIGNER_D.address)),
+      'D must be authorized because prior vote by B was restored upon reorg',
+    )
+  })
 })
 
 describe('Clique: DB votes persistence across reload', () => {
