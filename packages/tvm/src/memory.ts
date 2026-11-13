@@ -79,4 +79,24 @@ export class Memory {
 
     return returnBytes
   }
+
+  /**
+   * Reads a slice of memory from `offset` till `offset + size` without mutating or extending `_store`.
+   * Any bytes beyond the currently allocated `_store` are read as zero.
+   * @param offset - Starting position
+   * @param size - How many bytes to read
+   */
+  peek(offset: number, size: number): Uint8Array {
+    if (size === 0) {
+      return new Uint8Array(0)
+    }
+    const storeLen = this._store.length
+    if (offset >= storeLen) {
+      return new Uint8Array(size)
+    }
+    const available = Math.min(size, storeLen - offset)
+    const result = new Uint8Array(size)
+    result.set(this._store.subarray(offset, offset + available))
+    return result
+  }
 }

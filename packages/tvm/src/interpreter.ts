@@ -476,15 +476,27 @@ export class Interpreter {
     )
     let error = undefined
     let immediate = undefined
-    if (opcodeInfo.code === 0xfd) {
-      // If opcode is REVERT, read error data and return in trace
-      const [offset, length] = this._runState.stack.peek(2)
-      error = new Uint8Array(0)
-      if (length !== BIGINT_0) {
-        try {
-          error = this._runState.memory.read(Number(offset), Number(length))
-        } catch {
+    if (opcodeInfo.code === 0xfd && this._runState.stack.length >= 2) {
+      // Only read error data for trace if the operation has sufficient gas to pay for execution & memory expansion.
+      // Charging happens after _runStepHook; reading prematurely on insufficient gas leads to unmetered memory expansion & OOM.
+      if (gasLeft >= dynamicFee) {
+        const [offsetBigInt, lengthBigInt] = this._runState.stack.peek(2)
+        if (lengthBigInt === BIGINT_0) {
           error = new Uint8Array(0)
+        } else if (
+          offsetBigInt <= BigInt(Number.MAX_SAFE_INTEGER) &&
+          lengthBigInt <= BigInt(Number.MAX_SAFE_INTEGER)
+        ) {
+          const offset = Number(offsetBigInt)
+          const length = Number(lengthBigInt)
+          // Protect against unreasonable memory allocations in trace hook
+          if (length <= 32 * 1024 * 1024) {
+            try {
+              error = this._runState.memory.peek(offset, length)
+            } catch {
+              error = new Uint8Array(0)
+            }
+          }
         }
       }
     }
