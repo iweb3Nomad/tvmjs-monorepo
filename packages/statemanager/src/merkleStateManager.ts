@@ -126,7 +126,12 @@ export class MerkleStateManager implements StateManagerInterface {
   async getAccount(address: Address): Promise<Account | undefined> {
     const elem = this._caches?.account?.get(address)
     if (elem !== undefined) {
-      return elem.accountRLP !== undefined ? createAccountFromRLP(elem.accountRLP) : undefined
+      const account =
+        elem.accountRLP !== undefined ? createAccountFromRLP(elem.accountRLP) : undefined
+      if (account !== undefined) {
+        this._registerAccountTokens(account)
+      }
+      return account
     }
 
     const rlp = await this._trie.get(address.bytes)
@@ -135,7 +140,19 @@ export class MerkleStateManager implements StateManagerInterface {
       this._debug(`Get account ${address} from DB (${account ? 'exists' : 'non-existent'})`)
     }
     this._caches?.account?.put(address, account)
+    if (account !== undefined) {
+      this._registerAccountTokens(account)
+    }
     return account
+  }
+
+  private _registerAccountTokens(account: Account) {
+    for (const [key, value] of Object.entries(account.asset)) {
+      const tokenId = tokenIdFromKey(key)
+      if (!this._tokenIds.has(tokenId) && !this._tokenIdsCache.has(tokenId)) {
+        this._tokenIds.set(tokenId, value)
+      }
+    }
   }
 
   /**
@@ -610,6 +627,11 @@ export class MerkleStateManager implements StateManagerInterface {
       this._caches?.clear()
     }
     this._storageTries = {}
+    this._tokenIdsCache = new Map()
+    this._tokenIdsCacheStack = []
+    if (equalsBytes(stateRoot, this._trie.EMPTY_TRIE_ROOT)) {
+      this._tokenIds = new Map()
+    }
   }
 
   /**

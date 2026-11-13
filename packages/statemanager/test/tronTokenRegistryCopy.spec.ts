@@ -84,6 +84,33 @@ for (const cached of [false, true]) {
       assert.isFalse(await copy.tokenIdExists(PENDING))
       assert.isTrue(await copy.tokenIdExists(KNOWN))
     })
+
+    it('maintains token existence consistency when switching state roots', async () => {
+      const state = createState()
+      const tokenId = 1000001n
+      const tokenKey = tokenIdToKey(tokenId)
+
+      // 1. Initial state root (no accounts, no tokens)
+      const root0 = await state.getStateRoot()
+      assert.isFalse(await state.tokenIdExists(tokenId))
+
+      // 2. Commit account with token
+      await state.checkpoint()
+      await state.putAccount(owner, createAccount({ asset: { [tokenKey]: 100n } }))
+      await state.commit()
+      const root1 = await state.getStateRoot()
+      assert.isTrue(await state.tokenIdExists(tokenId))
+
+      // 3. Switch back to root0, verify token existence is cleared (avoids false positive)
+      await state.setStateRoot(root0)
+      assert.isFalse(await state.tokenIdExists(tokenId))
+
+      // 4. Cold load root1 into reader, verify getAccount warms token existence (avoids false negative)
+      const reader = new MerkleStateManager({ trie: state['_trie'].shallowCopy(false) })
+      await reader.setStateRoot(root1)
+      await reader.getAccount(owner)
+      assert.isTrue(await reader.tokenIdExists(tokenId))
+    })
   })
 }
 
