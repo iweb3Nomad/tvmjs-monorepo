@@ -1,7 +1,6 @@
 import {
   EthereumJSErrorWithoutCode,
   Lock,
-  bitsToBytes,
   bytesToBits,
   bytesToHex,
   concatBytes,
@@ -517,79 +516,48 @@ export class BinaryTree {
       return result
     }
 
-    // The root is an internal node. Determine the branch to follow using the first bit of the key
-    let childNode = rootNode.getChild(keyInBits[0])
+    // Each internal node commits to exactly one binary branch per level. Child paths
+    // are metadata, so they must never decide how many key bits traversal consumes.
+    let node = rootNode
+    let depth = 0
+    while (isInternalBinaryNode(node)) {
+      if (depth >= keyInBits.length) {
+        throw EthereumJSErrorWithoutCode('Invalid child path: internal node exceeds stem depth')
+      }
+      const child = node.getChild(keyInBits[depth])
+      if (child === null) break
 
-    let finished = false
-    while (!finished) {
-      if (childNode === null) break
-
-      // Look up child node by its node hash.
-      rawNode = await this._db.get(childNode.hash)
-      if (rawNode === undefined)
-        throw EthereumJSErrorWithoutCode(`missing node at ${childNode.path}`)
+      rawNode = await this._db.get(child.hash)
+      if (rawNode === undefined) throw EthereumJSErrorWithoutCode(`missing node at ${child.path}`)
       const decodedNode = decodeBinaryNode(rawNode)
+      depth += 1
+      const branchPath = keyInBits.slice(0, depth)
 
-      // Determine how many bits match between keyInBits and the stored path in childNode.
-      const matchingKeyLength = matchingBitsLength(keyInBits, childNode.path)
-
-      // If we have an exact match (i.e. the stored path equals a prefix of the key)
-      // and either the key is fully consumed or we have reached a stem node, we stop.
-      if (
-        matchingKeyLength === childNode.path.length &&
-        (matchingKeyLength === keyInBits.length || isStemBinaryNode(decodedNode))
-      ) {
-        finished = true
+      if (isStemBinaryNode(decodedNode)) {
+        const stemBits = bytesToBits(decodedNode.stem)
         if (
-          matchingKeyLength === keyInBits.length &&
-          equalsBits(keyInBits, childNode.path) === true
+          !equalsBits(child.path, stemBits) ||
+          !equalsBits(stemBits.slice(0, depth), branchPath)
         ) {
-          // We found the sought node
-          this.DEBUG &&
-            this.debug(
-              `Path ${bytesToHex(keyInBytes)} - found full path to node ${bytesToHex(
-                this.merkelize(decodedNode),
-              )}.`,
-              ['find_path'],
-            )
+          throw EthereumJSErrorWithoutCode('Invalid child path: does not match authenticated stem')
+        }
+        if (equalsBytes(keyInBytes, decodedNode.stem)) {
           result.node = decodedNode
           result.remaining = []
-          return result
+        } else {
+          result.remaining = keyInBits.slice(matchingBitsLength(keyInBits, stemBits))
+          result.stack.push([decodedNode, stemBits])
         }
-        // We didn't find the sought node so record the unmatched tail of the key.
-        result.remaining = keyInBits.slice(matchingKeyLength)
-        result.stack.push([decodedNode, childNode.path])
         return result
       }
-      // Otherwise, push this internal node and continue.
-      result.stack.push([decodedNode, keyInBits.slice(0, matchingKeyLength)])
-      this.DEBUG &&
-        this.debug(
-          `Partial Path ${keyInBits.slice(0, matchingKeyLength)} - found next node in path ${bytesToHex(
-            this.merkelize(decodedNode),
-          )}.`,
-          ['find_path'],
-        )
 
-      // If the decoded node is not internal, then we cannot traverse further.
-      if (!isInternalBinaryNode(decodedNode)) {
-        result.remaining = keyInBits.slice(matchingKeyLength)
-        finished = true
-        break
+      if (!equalsBits(child.path, branchPath)) {
+        throw EthereumJSErrorWithoutCode('Invalid child path: does not match internal node depth')
       }
-      // The next branch is determined by the next bit after the matched prefix.
-      const childIndex = keyInBits[matchingKeyLength]
-      childNode = decodedNode.getChild(childIndex)
-      if (childNode === null) {
-        result.remaining = keyInBits.slice(matchingKeyLength)
-        finished = true
-      }
+      result.stack.push([decodedNode, branchPath])
+      result.remaining = keyInBits.slice(depth)
+      node = decodedNode
     }
-    this.DEBUG &&
-      this.debug(
-        `Found partial path ${bytesToHex(bitsToBytes(keyInBits.slice(256 - result.remaining.length)))} but sought node is not present in trie.`,
-        ['find_path'],
-      )
     return result
   }
 

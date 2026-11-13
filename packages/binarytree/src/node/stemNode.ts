@@ -36,8 +36,16 @@ export class StemBinaryNode {
     }
 
     const stem = rawNode[1]
+    if (!(stem instanceof Uint8Array) || stem.length !== 31) {
+      throw EthereumJSErrorWithoutCode('Invalid stem length: expected 31 bytes')
+    }
     const rawValues = rawNode.slice(2, rawNode.length)
-    const values = rawValues.map((el) => (el.length === 0 ? null : el))
+    const values = rawValues.map((el) => {
+      if (!(el instanceof Uint8Array) || (el.length !== 0 && el.length !== 32)) {
+        throw EthereumJSErrorWithoutCode('Invalid stem value length: expected 32 bytes or empty')
+      }
+      return el.length === 0 ? null : el
+    })
 
     return new StemBinaryNode({ stem, values })
   }
