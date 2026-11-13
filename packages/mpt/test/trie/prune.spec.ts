@@ -264,4 +264,80 @@ describe('Pruned trie tests', () => {
       assert.strictEqual(dbKeys, 1, 'db is empty')
     }
   })
+
+  describe('DAG safe pruning tests', () => {
+    it('should not delete shared leaf node when another branch diverges via put()', async () => {
+      const trie = new MerklePatriciaTrie({ useNodePruning: true, useKeyHashing: false })
+      const sharedVal = new Uint8Array(32).fill(0x42)
+      const key1 = hexToBytes('0x10112233')
+      const key2 = hexToBytes('0x20112233')
+
+      await trie.put(key1, sharedVal)
+      await trie.put(key2, sharedVal)
+
+      const key3 = hexToBytes('0x20112299')
+      const val3 = new Uint8Array(32).fill(0x99)
+      await trie.put(key3, val3)
+
+      const val1 = await trie.get(key1)
+      assert.isNotNull(val1, 'key1 should remain readable')
+      assert.isTrue(equalsBytes(val1!, sharedVal), 'key1 value should match')
+      assert.isTrue(await trie.verifyPrunedIntegrity(), 'trie should pass pruned integrity check')
+    })
+
+    it('should not delete shared leaf node when sibling key is deleted via del()', async () => {
+      const trie = new MerklePatriciaTrie({ useNodePruning: true, useKeyHashing: false })
+      const sharedVal = new Uint8Array(32).fill(0x55)
+      const key1 = hexToBytes('0x10112233')
+      const key2 = hexToBytes('0x20112233')
+      const key3 = hexToBytes('0x30112233')
+
+      await trie.put(key1, sharedVal)
+      await trie.put(key2, sharedVal)
+      await trie.put(key3, sharedVal)
+
+      await trie.del(key2)
+
+      const val1 = await trie.get(key1)
+      const val3 = await trie.get(key3)
+      assert.isNotNull(val1, 'key1 should remain readable')
+      assert.isNotNull(val3, 'key3 should remain readable')
+      assert.isTrue(equalsBytes(val1!, sharedVal), 'key1 value should match')
+      assert.isTrue(equalsBytes(val3!, sharedVal), 'key3 value should match')
+
+      await trie.del(key1)
+      assert.isNotNull(await trie.get(key3), 'key3 should remain readable after key1 is deleted')
+
+      await trie.del(key3)
+      assert.isNull(await trie.get(key3), 'key3 should be null after deletion')
+      assert.isTrue(equalsBytes(trie.root(), KECCAK256_RLP), 'trie should be empty')
+      assert.strictEqual((trie['_db'].db as any)._database.size, 0, 'db should be empty')
+    })
+
+    it('should not delete shared intermediate branch/extension node during branch collapse', async () => {
+      const trie = new MerklePatriciaTrie({ useNodePruning: true, useKeyHashing: false })
+      const val44 = new Uint8Array(32).fill(0x44)
+      const val55 = new Uint8Array(32).fill(0x55)
+
+      const k1a = hexToBytes('0x11003344')
+      const k1b = hexToBytes('0x11003355')
+      const k2a = hexToBytes('0x22003344')
+      const k2b = hexToBytes('0x22003355')
+
+      await trie.put(k1a, val44)
+      await trie.put(k1b, val55)
+      await trie.put(k2a, val44)
+      await trie.put(k2b, val55)
+
+      await trie.del(k2b)
+
+      const v1a = await trie.get(k1a)
+      const v1b = await trie.get(k1b)
+      assert.isNotNull(v1a, 'k1a should remain readable after k2b collapse')
+      assert.isNotNull(v1b, 'k1b should remain readable after k2b collapse')
+      assert.isTrue(equalsBytes(v1a!, val44), 'k1a value should match')
+      assert.isTrue(equalsBytes(v1b!, val55), 'k1b value should match')
+      assert.isTrue(await trie.verifyPrunedIntegrity(), 'trie should pass pruned integrity check')
+    })
+  })
 })

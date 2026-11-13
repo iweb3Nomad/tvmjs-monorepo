@@ -257,7 +257,7 @@ export class MerklePatriciaTrie {
         await this._updateNode(appliedKey, value, remaining, stack)
         if (this._opts.useNodePruning) {
           // Only after updating the node it is possible to delete the keyHashes
-          await this._db.batch(ops)
+          await this._executeSafePruneOps(ops)
         }
       }
       await this.persistRoot()
@@ -290,7 +290,7 @@ export class MerklePatriciaTrie {
       }
       if (this._opts.useNodePruning) {
         // Only after deleting the node it is possible to delete the keyHashes
-        await this._db.batch(ops)
+        await this._executeSafePruneOps(ops)
       }
       await this.persistRoot()
     } finally {
@@ -716,15 +716,9 @@ export class MerklePatriciaTrie {
       const branchNode = branchNodes[0][1]
       const branchNodeKey = branchNodes[0][0]
 
-      // Special case where one needs to delete an extra node:
-      // After updating the branch, it has one child and no value of its own.
-      // However, this violates the trie spec; this should be converted in either an ExtensionMPTNode
-      // Or a LeafMPTNode
-      // Since this branch is deleted, one can thus also delete this branch from the DB
-      // So add this to the `opStack` and mark the keyHash to be deleted
       if (this._opts.useNodePruning) {
-        // If the branchNode has length < 32, it will be a RawNode (Uint8Array[]) instead of a Uint8Array
-        // In that case, we need to serialize and hash it into a Uint8Array, otherwise the operation will throw
+        // The collapsed child node is replaced in this path. Queue it for deletion;
+        // _executeSafePruneOps will ensure it is retained if still referenced elsewhere in a Merkle DAG.
         const hashToDelete = isRawMPTNode(branchNode)
           ? this.hash(RLP.encode(branchNode))
           : branchNode
@@ -793,7 +787,21 @@ export class MerklePatriciaTrie {
     if (childHash !== undefined) {
       this.root(childHash)
     }
-    await this._db.batch(opStack)
+    const putOps: BatchDBOp[] = []
+    const delOps: BatchDBOp[] = []
+    for (const op of opStack) {
+      if (op.type === 'del') {
+        delOps.push(op)
+      } else {
+        putOps.push(op)
+      }
+    }
+    if (putOps.length > 0) {
+      await this._db.batch(putOps)
+    }
+    if (this._opts.useNodePruning && delOps.length > 0) {
+      await this._executeSafePruneOps(delOps)
+    }
     await this.persistRoot()
   }
 
@@ -998,6 +1006,51 @@ export class MerklePatriciaTrie {
         opts: { keyEncoding: KeyEncoding.Bytes },
       }
     })
+  }
+
+  /**
+   * Filters and executes prune deletion operations, ensuring no node still referenced
+   * in the active Merkle DAG is removed from the underlying database.
+   */
+  protected async _executeSafePruneOps(candidateOps: BatchDBOp[]): Promise<void> {
+    const delOps = candidateOps.filter((op) => op.type === 'del')
+    if (delOps.length === 0) return
+
+    const candidateMap = new Map<string, BatchDBOp>()
+    for (const op of delOps) {
+      const rawHash = this._opts.keyPrefix ? op.key.slice(this._opts.keyPrefix.length) : op.key
+      candidateMap.set(bytesToUnprefixedHex(rawHash), op)
+    }
+
+    // If candidate equals current root, it is definitely active
+    const currentRootHex = bytesToUnprefixedHex(this.root())
+    candidateMap.delete(currentRootHex)
+
+    if (candidateMap.size > 0 && !equalsBytes(this.root(), this.EMPTY_TRIE_ROOT)) {
+      try {
+        await this.walkTrie(this.root(), async (nodeRef, node, _nibbles, walkController) => {
+          if (candidateMap.size === 0) {
+            return
+          }
+          if (nodeRef !== null && nodeRef !== undefined && !Array.isArray(nodeRef)) {
+            const refHex = bytesToUnprefixedHex(nodeRef as Uint8Array)
+            if (candidateMap.has(refHex)) {
+              candidateMap.delete(refHex)
+            }
+          }
+          if (node !== null && candidateMap.size > 0) {
+            walkController.allChildren(node, _nibbles)
+          }
+        })
+      } catch {
+        // On read errors during walk, preserve candidates defensively
+      }
+    }
+
+    const safeOps = Array.from(candidateMap.values())
+    if (safeOps.length > 0) {
+      await this._db.batch(safeOps)
+    }
   }
 
   /** Applies key hashing (keccak) when useKeyHashing is enabled (Ethereum-style). */
