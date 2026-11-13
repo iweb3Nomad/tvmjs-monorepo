@@ -693,4 +693,57 @@ describe('namespaced development APIs', () => {
     await Promise.all([tracePromise, minePromise])
     assert.isTrue(mineFinished, 'mining should complete successfully')
   })
+
+  it('trace execution timeout aborts VM execution even after exceeding structLogs limit', async () => {
+    // Infinite loop opcode sequence: PUSH1 0x00, JUMPDEST, PUSH1 0x01, ADD, PUSH1 0x02, JUMP
+    const loopCode = '60005b600101600256'
+    await node.tre.setAccountCode(receiver, loopCode)
+    await node.tre.unlockedAccounts([owner])
+    const built = await provider.request({
+      method: 'wallet/triggersmartcontract',
+      params: {
+        owner_address: owner,
+        contract_address: receiver,
+        data: '00',
+        fee_limit: 10_000_000,
+      },
+    })
+    const tx = built.transaction!
+    await provider.request({ method: 'wallet/broadcasttransaction', params: tx })
+
+    // Trace with limit = 2 and timeout = 10ms
+    // The synchronous step listener throws once deadline passes, aborting VM execution even after limit is reached
+    await rejects(
+      node.debug.traceTransaction(tx.txID, { limit: 2, timeout: 10 }),
+      /trace execution timeout/,
+    )
+  })
+
+  it('trace timeout aborts nested call execution and rolls back checkpoints cleanly', async () => {
+    // Child contract with loop: 6000 5b 6001 01 6002 56
+    const childAddress = TronWeb.address.fromPrivateKey(
+      utils.accounts.generateAccount().privateKey,
+    ) as string
+    await node.tre.setAccountCode(childAddress, '60005b600101600256')
+
+    // Parent contract invokes child contract via STATICCALL
+    const childHex = TronWeb.address.toHex(childAddress).slice(2)
+    const parentCode = `600060006000600073${childHex}63000ffffffa5000`
+    await node.tre.setAccountCode(receiver, parentCode)
+    await node.tre.unlockedAccounts([owner])
+    const built = await provider.request({
+      method: 'wallet/triggersmartcontract',
+      params: {
+        owner_address: owner,
+        contract_address: receiver,
+        data: '00',
+        fee_limit: 10_000_000,
+      },
+    })
+    const tx = built.transaction!
+    await provider.request({ method: 'wallet/broadcasttransaction', params: tx })
+
+    // Timeout during nested call should abort with trace execution timeout
+    await rejects(node.debug.traceTransaction(tx.txID, { timeout: 10 }), /trace execution timeout/)
+  })
 })

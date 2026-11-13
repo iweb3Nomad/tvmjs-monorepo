@@ -204,13 +204,20 @@ async function traceTransaction(
   let captureError: unknown
   let stepCount = 0
 
+  // Synchronous timeout guard: single-argument listener causes TVM._emit to invoke it synchronously.
+  // Throwing a standard Error immediately aborts the VM interpreter loop at the instruction boundary
+  // and triggers clean checkpoint rollback in runCall().
+  // This check continues executing on every step even after the structLogs limit is exceeded.
+  vmCopy.tvm.events?.on('step', (_step: InterpreterStep) => {
+    if (Date.now() > deadline) {
+      throw new Error('trace execution timeout')
+    }
+  })
+
   const captureStep = async (step: InterpreterStep): Promise<void> => {
     stepCount++
     if (stepCount > maxSteps) {
       return
-    }
-    if (Date.now() > deadline) {
-      throw new Error('trace execution timeout')
     }
 
     const address = step.address.toString()
