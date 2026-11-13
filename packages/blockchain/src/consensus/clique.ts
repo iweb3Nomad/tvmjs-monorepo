@@ -138,6 +138,13 @@ export class CliqueConsensus implements Consensus {
     this._cliqueLatestSignerStates = await this.getCliqueLatestSignerStates()
     this._cliqueLatestSignerStates.sort((a, b) => (a[0] > b[0] ? 1 : -1))
     this._cliqueLatestVotes = await this.getCliqueLatestVotes()
+    if (this._cliqueLatestSignerStates.length > 0) {
+      const activeHeadSigners =
+        this._cliqueLatestSignerStates[this._cliqueLatestSignerStates.length - 1][1]
+      this._cliqueLatestVotes = this._cliqueLatestVotes.filter((v) =>
+        activeHeadSigners.some((signer) => signer.equals(v[1][0])),
+      )
+    }
     this._cliqueLatestBlockSigners = await this.getCliqueLatestBlockSigners()
   }
 
@@ -155,7 +162,7 @@ export class CliqueConsensus implements Consensus {
     if (!valid) {
       throw EthereumJSErrorWithoutCode('invalid PoA block signature (clique)')
     }
-    if (this.cliqueCheckRecentlySigned(header)) {
+    if (await this.cliqueCheckRecentlySigned(header)) {
       throw EthereumJSErrorWithoutCode('recently signed')
     }
 
@@ -304,6 +311,8 @@ export class CliqueConsensus implements Consensus {
       const beneficiary = header.coinbase
       const nonce = header.nonce
       const latestVote: CliqueVote = [header.number, [signer, beneficiary, nonce]]
+      const isAuth = equalsBytes(nonce, CLIQUE_NONCE_AUTH)
+      const isDrop = equalsBytes(nonce, CLIQUE_NONCE_DROP)
 
       // Do two rounds here, one to execute on a potential previously reached consensus
       // on the newly touched beneficiary, one with the added new vote
@@ -318,11 +327,32 @@ export class CliqueConsensus implements Consensus {
         const beneficiaryIsSigner = activeSigners.some((address) => address.equals(beneficiary))
         let consensus = false
 
+        if (round === 2) {
+          // Discard any previous vote by this signer for this beneficiary (uncast)
+          this._cliqueLatestVotes = this._cliqueLatestVotes.filter(
+            (vote) => !(vote[1][0].equals(signer) && vote[1][1].equals(beneficiary)),
+          )
+          // Only meaningful proposals are kept in the pending votes pool:
+          // - auth vote for a non-signer
+          // - drop vote for an active signer
+          // A reverse vote on an untouched/opposite status only uncasts prior votes.
+          const isMeaningful = (isAuth && !beneficiaryIsSigner) || (isDrop && beneficiaryIsSigner)
+          if (isMeaningful) {
+            this._cliqueLatestVotes.push(latestVote)
+            this.DEBUG &&
+              debug(
+                `[Block ${header.number}] New clique vote: ${signer} -> ${beneficiary} ${
+                  isAuth ? 'AUTH' : 'DROP'
+                }`,
+              )
+          }
+        }
+
         // AUTH vote analysis
         let votes = this._cliqueLatestVotes.filter((vote) => {
           return (
             vote[0] >= BigInt(lastEpochBlockNumber) &&
-            !vote[1][0].equals(signer) &&
+            (round === 1 ? !vote[1][0].equals(signer) : true) &&
             vote[1][1].equals(beneficiary) &&
             equalsBytes(vote[1][2], CLIQUE_NONCE_AUTH)
           )
@@ -336,10 +366,8 @@ export class CliqueConsensus implements Consensus {
             beneficiaryVotesAUTH.push(vote[1][0])
           }
         }
-        let numBeneficiaryVotesAUTH = beneficiaryVotesAUTH.length
-        if (round === 2 && equalsBytes(nonce, CLIQUE_NONCE_AUTH)) {
-          numBeneficiaryVotesAUTH += 1
-        }
+        const numBeneficiaryVotesAUTH = beneficiaryVotesAUTH.length
+
         // Meaningless votes are allowed, but cannot authorize an existing signer.
         if (!beneficiaryIsSigner && numBeneficiaryVotesAUTH >= limit) {
           consensus = true
@@ -366,7 +394,7 @@ export class CliqueConsensus implements Consensus {
         votes = this._cliqueLatestVotes.filter((vote) => {
           return (
             vote[0] >= BigInt(lastEpochBlockNumber) &&
-            !vote[1][0].equals(signer) &&
+            (round === 1 ? !vote[1][0].equals(signer) : true) &&
             vote[1][1].equals(beneficiary) &&
             equalsBytes(vote[1][2], CLIQUE_NONCE_DROP)
           )
@@ -380,11 +408,8 @@ export class CliqueConsensus implements Consensus {
             beneficiaryVotesDROP.push(vote[1][0])
           }
         }
-        let numBeneficiaryVotesDROP = beneficiaryVotesDROP.length
+        const numBeneficiaryVotesDROP = beneficiaryVotesDROP.length
 
-        if (round === 2 && equalsBytes(nonce, CLIQUE_NONCE_DROP)) {
-          numBeneficiaryVotesDROP += 1
-        }
         // Likewise, only existing signers can be removed by a voting majority.
         if (beneficiaryIsSigner && numBeneficiaryVotesDROP >= limit) {
           consensus = true
@@ -396,17 +421,6 @@ export class CliqueConsensus implements Consensus {
           )
           this.DEBUG &&
             debug(`[Block ${header.number}] Clique majority consensus (DROP ${beneficiary})`)
-        }
-        if (round === 1) {
-          // Always add the latest vote to the history no matter if already voted
-          // the same vote or not
-          this._cliqueLatestVotes.push(latestVote)
-          this.DEBUG &&
-            debug(
-              `[Block ${header.number}] New clique vote: ${signer} -> ${beneficiary} ${
-                equalsBytes(nonce, CLIQUE_NONCE_AUTH) ? 'AUTH' : 'DROP'
-              }`,
-            )
         }
         if (consensus) {
           if (round === 1) {
@@ -422,7 +436,7 @@ export class CliqueConsensus implements Consensus {
           }
           const newSignerState: CliqueSignerState = [header.number, activeSigners]
           await this.cliqueUpdateSignerStates(newSignerState)
-          return
+          break
         }
       }
     }
@@ -481,43 +495,53 @@ export class CliqueConsensus implements Consensus {
    * @param header BlockHeader
    * @hidden
    */
-  private cliqueCheckRecentlySigned(header: BlockHeader): boolean {
-    if (header.isGenesis() || header.number === BigInt(1)) {
+  private async cliqueCheckRecentlySigned(header: BlockHeader): Promise<boolean> {
+    if (header.isGenesis() || header.number <= BIGINT_1) {
       // skip genesis, first block
       return false
     }
+    const signer = cliqueSigner(header)
     const limit = this.cliqueSignerLimit(header.number)
-    // construct recent block signers list with this block
-    let signers = this._cliqueLatestBlockSigners
-    signers = signers.slice(signers.length < limit ? 0 : 1)
-    if (signers.length > 0 && signers[signers.length - 1][0] !== header.number - BigInt(1)) {
-      // if the last signed block is not one minus the head we are trying to compare
-      // we do not have a complete picture of the state to verify if too recently signed
-      return false
+
+    // Traverse up to `limit - 1` ancestor headers along header.parentHash
+    let currentHash = header.parentHash
+    let currentNumber = header.number - BIGINT_1
+
+    for (let i = 1; i < limit; i++) {
+      if (currentNumber <= BIGINT_0) break
+      let ancestorHeader: BlockHeader
+      try {
+        ancestorHeader = await this.blockchain!['_getHeader'](currentHash, currentNumber)
+      } catch {
+        break
+      }
+      if (cliqueSigner(ancestorHeader).equals(signer)) {
+        return true
+      }
+      currentHash = ancestorHeader.parentHash
+      currentNumber = ancestorHeader.number - BIGINT_1
     }
-    signers.push([header.number, cliqueSigner(header)])
-    const seen = signers.filter((s) => s[1].equals(cliqueSigner(header))).length
-    return seen > 1
+    return false
   }
 
   /**
-   * Remove clique snapshots with blockNumber higher than input.
-   * @param blockNumber - the block number from which we start deleting
+   * Remove clique snapshots starting from the specified blockNumber (inclusive).
+   * @param firstDeletedBlockNumber - the first block number to delete
    * @hidden
    */
-  private async _cliqueDeleteSnapshots(blockNumber: bigint) {
+  private async _cliqueDeleteSnapshots(firstDeletedBlockNumber: bigint) {
     // remove blockNumber from clique snapshots
     // (latest signer states, latest votes, latest block signers)
     this._cliqueLatestSignerStates = this._cliqueLatestSignerStates.filter(
-      (s) => s[0] <= blockNumber,
+      (s) => s[0] < firstDeletedBlockNumber,
     )
     await this.cliqueUpdateSignerStates()
 
-    this._cliqueLatestVotes = this._cliqueLatestVotes.filter((v) => v[0] <= blockNumber)
+    this._cliqueLatestVotes = this._cliqueLatestVotes.filter((v) => v[0] < firstDeletedBlockNumber)
     await this.cliqueUpdateVotes()
 
     this._cliqueLatestBlockSigners = this._cliqueLatestBlockSigners.filter(
-      (s) => s[0] <= blockNumber,
+      (s) => s[0] < firstDeletedBlockNumber,
     )
     await this.cliqueUpdateLatestBlockSigners()
   }

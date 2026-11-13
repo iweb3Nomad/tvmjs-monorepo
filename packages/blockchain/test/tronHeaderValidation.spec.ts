@@ -44,7 +44,6 @@ describe.each([TronMainnet, TronNile, TronShasta])(
       await expect(blockchain.putBlock(invalidChild)).rejects.toThrow(/base fee not correct/)
       assert.deepEqual((await blockchain.getCanonicalHeadBlock()).hash(), block.hash())
       const validChild = createBlock({ header: nextHeader }, { common })
-      ;(await blockchain.putChild) ? validChild : validChild // putBlock
       await blockchain.putBlock(validChild)
       assert.deepEqual((await blockchain.getCanonicalHeadBlock()).hash(), validChild.hash())
     })

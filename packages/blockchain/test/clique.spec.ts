@@ -140,6 +140,16 @@ const addNextBlock = async (
   return block
 }
 
+const reload = async (blockchain: Blockchain) =>
+  createBlockchain({
+    common: blockchain.common,
+    genesisBlock: blockchain.genesisBlock,
+    db: blockchain.db,
+    validateBlocks: true,
+    validateConsensus: true,
+    consensusDict: { [ConsensusAlgorithm.Clique]: new CliqueConsensus() },
+  })
+
 describe('Clique: Initialization', () => {
   it('should initialize a clique blockchain', async () => {
     const common = cliqueCommon()
@@ -798,16 +808,6 @@ describe('Clique: Initialization', () => {
 })
 
 describe('Clique: Redundant votes', () => {
-  const reload = async (blockchain: Blockchain) =>
-    createBlockchain({
-      common: blockchain.common,
-      genesisBlock: blockchain.genesisBlock,
-      db: blockchain.db,
-      validateBlocks: true,
-      validateConsensus: true,
-      consensusDict: { [ConsensusAlgorithm.Clique]: new CliqueConsensus() },
-    })
-
   describe.each([false, true])('reload after voting: %s', (reopen) => {
     const cases: {
       name: string
@@ -930,5 +930,178 @@ describe('clique: reorgs', () => {
       [SIGNER_A.address, SIGNER_B.address],
       'address SIGNER_C not added to signers',
     )
+  })
+
+  it('Clique reorg: discarded votes from old branch at commonAncestor + 1 must not count towards consensus', async () => {
+    // 3 initial signers: A, B, C. Limit = 2.
+    const { blocks, blockchain } = await initWithSigners([SIGNER_A, SIGNER_B, SIGNER_C])
+    const genesis = blocks[0]
+
+    // Old branch: block 1 by A votes to AUTH D (difficulty = 1 because not in turn)
+    const old1 = getBlock(blockchain, genesis, SIGNER_A, [SIGNER_D, true])
+    await blockchain.putBlock(old1)
+    assert.strictEqual(old1.header.difficulty, 1n)
+
+    // New branch: block 1 by B (difficulty = 2 because in turn), no vote -> triggers reorg
+    const new1 = getBlock(blockchain, genesis, SIGNER_B)
+    await blockchain.putBlock(new1)
+    assert.strictEqual(new1.header.difficulty, 2n)
+    assert.deepEqual((await blockchain.getCanonicalHeadBlock()).hash(), new1.hash())
+
+    // Votes must be cleared on reorg
+    const consensus = blockchain.consensus as CliqueConsensus
+    assert.strictEqual(consensus._cliqueLatestVotes.length, 0, 'old branch votes must be cleared')
+
+    // Block 2 on new branch by C votes to AUTH D. Since old vote was cleared, D only has 1 vote, limit is 2.
+    const new2 = getBlock(blockchain, new1, SIGNER_C, [SIGNER_D, true])
+    await blockchain.putBlock(new2)
+    assert.isFalse(
+      consensus.cliqueActiveSigners(3n).some((s) => s.equals(SIGNER_D.address)),
+      'D must not be authorized with only 1 vote on the canonical branch',
+    )
+  })
+})
+
+describe('Clique: Side branch recent signatures', () => {
+  it('Clique: rejects recently signed blocks on side branch', async () => {
+    // 3 signers: A, B, C. Limit = 2. No signer can sign twice consecutively.
+    const { blocks, blockchain } = await initWithSigners([SIGNER_A, SIGNER_B, SIGNER_C])
+
+    // Canonical chain: block 1 (B), block 2 (C), block 3 (A), block 4 (B)
+    const b1 = await addNextBlock(blockchain, blocks, SIGNER_B)
+    await addNextBlock(blockchain, blocks, SIGNER_C)
+    await addNextBlock(blockchain, blocks, SIGNER_A)
+    await addNextBlock(blockchain, blocks, SIGNER_B)
+    assert.strictEqual((await blockchain.getCanonicalHeadHeader()).number, 4n)
+
+    // Side branch from block 1: block 2' signed by SIGNER_C
+    const side2 = getBlock(blockchain, b1, SIGNER_C)
+    await blockchain.putBlock(side2)
+
+    // Consecutive block 3' on side branch signed AGAIN by SIGNER_C -> must be rejected as 'recently signed'
+    const side3 = getBlock(blockchain, side2, SIGNER_C)
+    await expect(blockchain.putBlock(side3)).rejects.toThrow(/recently signed/)
+  })
+})
+
+describe('Clique: Vote withdrawal', () => {
+  it('Clique Voting: An authorized vote withdrawn via a DROP vote must not count towards consensus', async () => {
+    const { blocks, blockchain } = await initWithSigners([SIGNER_A, SIGNER_B, SIGNER_C, SIGNER_E])
+    const consensus = blockchain.consensus as CliqueConsensus
+
+    await addNextBlock(blockchain, blocks, SIGNER_A, [SIGNER_D, true]) // A: AUTH D
+    await addNextBlock(blockchain, blocks, SIGNER_B)
+    await addNextBlock(blockchain, blocks, SIGNER_C)
+    await addNextBlock(blockchain, blocks, SIGNER_A, [SIGNER_D, false]) // A: DROP D (withdraws)
+    await addNextBlock(blockchain, blocks, SIGNER_E)
+    await addNextBlock(blockchain, blocks, SIGNER_B, [SIGNER_D, true]) // B: AUTH D (1 vote)
+    await addNextBlock(blockchain, blocks, SIGNER_C, [SIGNER_D, true]) // C: AUTH D (2 votes, limit is 3)
+
+    const active = consensus.cliqueActiveSigners(blocks[blocks.length - 1].header.number + 1n)
+    assert.isFalse(
+      active.some((s) => s.equals(SIGNER_D.address)),
+      'D must not be authorized',
+    )
+  })
+
+  it('Clique Voting: A drop vote withdrawn via an AUTH vote must not count towards consensus', async () => {
+    const { blocks, blockchain } = await initWithSigners([SIGNER_A, SIGNER_B, SIGNER_C, SIGNER_D])
+    const consensus = blockchain.consensus as CliqueConsensus
+
+    await addNextBlock(blockchain, blocks, SIGNER_A, [SIGNER_D, false]) // A: DROP D
+    await addNextBlock(blockchain, blocks, SIGNER_B)
+    await addNextBlock(blockchain, blocks, SIGNER_C)
+    await addNextBlock(blockchain, blocks, SIGNER_A, [SIGNER_D, true]) // A: AUTH D (withdraws)
+    await addNextBlock(blockchain, blocks, SIGNER_D)
+    await addNextBlock(blockchain, blocks, SIGNER_B, [SIGNER_D, false]) // B: DROP D (1 vote)
+    await addNextBlock(blockchain, blocks, SIGNER_C, [SIGNER_D, false]) // C: DROP D (2 votes, limit is 3)
+
+    const active = consensus.cliqueActiveSigners(blocks[blocks.length - 1].header.number + 1n)
+    assert.isTrue(
+      active.some((s) => s.equals(SIGNER_D.address)),
+      'D must remain an active signer',
+    )
+  })
+
+  it('Clique Voting: Subsequent votes reaching true majority after a withdrawal must succeed', async () => {
+    const { blocks, blockchain } = await initWithSigners([SIGNER_A, SIGNER_B, SIGNER_C, SIGNER_E])
+    const consensus = blockchain.consensus as CliqueConsensus
+
+    await addNextBlock(blockchain, blocks, SIGNER_A, [SIGNER_D, true])
+    await addNextBlock(blockchain, blocks, SIGNER_B)
+    await addNextBlock(blockchain, blocks, SIGNER_C)
+    await addNextBlock(blockchain, blocks, SIGNER_A, [SIGNER_D, false]) // withdraw
+    await addNextBlock(blockchain, blocks, SIGNER_E)
+    await addNextBlock(blockchain, blocks, SIGNER_B, [SIGNER_D, true]) // 1
+    await addNextBlock(blockchain, blocks, SIGNER_C, [SIGNER_D, true]) // 2
+    await addNextBlock(blockchain, blocks, SIGNER_E, [SIGNER_D, true]) // 3 (reaches limit 3)
+
+    const active = consensus.cliqueActiveSigners(blocks[blocks.length - 1].header.number + 1n)
+    assert.isTrue(
+      active.some((s) => s.equals(SIGNER_D.address)),
+      'D must be authorized with true majority',
+    )
+  })
+})
+
+describe('Clique: DB votes persistence across reload', () => {
+  it('Clique Voting: Removed signer votes must not resurrect after reloading blockchain from DB', async () => {
+    const { blocks, blockchain: initialBlockchain } = await initWithSigners([
+      SIGNER_A,
+      SIGNER_B,
+      SIGNER_C,
+      SIGNER_D,
+      SIGNER_E,
+    ])
+    let blockchain = initialBlockchain
+    let consensus = blockchain.consensus as CliqueConsensus
+
+    // A proposes to AUTH F
+    await addNextBlock(blockchain, blocks, SIGNER_A, [SIGNER_F, true])
+    // B, C, D vote to DROP A (3 votes >= limit 3, A is dropped)
+    await addNextBlock(blockchain, blocks, SIGNER_B, [SIGNER_A, false])
+    await addNextBlock(blockchain, blocks, SIGNER_C, [SIGNER_A, false])
+    await addNextBlock(blockchain, blocks, SIGNER_D, [SIGNER_A, false])
+
+    // Reload blockchain from DB
+    blockchain = await reload(blockchain)
+    consensus = blockchain.consensus as CliqueConsensus
+
+    const restoredVotes = (consensus as any)._cliqueLatestVotes
+    const hasVoteFromA = restoredVotes.some((v: any) => v[1][0].equals(SIGNER_A.address))
+    assert.isFalse(hasVoteFromA, 'Votes from removed signer A must not resurrect!')
+
+    // B and C vote to AUTH F (only 2 votes, limit is now 3 for 4 signers)
+    await addNextBlock(blockchain, blocks, SIGNER_B, [SIGNER_F, true])
+    await addNextBlock(blockchain, blocks, SIGNER_C, [SIGNER_F, true])
+
+    const activeSigners = consensus.cliqueActiveSigners(
+      blocks[blocks.length - 1].header.number + 1n,
+    )
+    assert.isFalse(
+      activeSigners.some((s) => s.equals(SIGNER_F.address)),
+      'F must not be authorized',
+    )
+  })
+
+  it('Clique Voting: Discarded votes for authorized candidate must not resurrect after reload', async () => {
+    const { blocks, blockchain: initialBlockchain } = await initWithSigners([
+      SIGNER_A,
+      SIGNER_B,
+      SIGNER_C,
+    ])
+    let blockchain = initialBlockchain
+    let consensus = blockchain.consensus as CliqueConsensus
+
+    // A and B vote to AUTH D (2/3 majority, D is authorized)
+    await addNextBlock(blockchain, blocks, SIGNER_A, [SIGNER_D, true])
+    await addNextBlock(blockchain, blocks, SIGNER_B, [SIGNER_D, true])
+
+    blockchain = await reload(blockchain)
+    consensus = blockchain.consensus as CliqueConsensus
+
+    const restoredVotes = (consensus as any)._cliqueLatestVotes
+    const hasVoteForD = restoredVotes.some((v: any) => v[1][1].equals(SIGNER_D.address))
+    assert.isFalse(hasVoteForD, 'Pending votes for authorized signer D must be discarded from DB!')
   })
 })
