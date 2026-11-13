@@ -580,6 +580,67 @@ describe('blockchain test', () => {
     )
   })
 
+  it('persists reverted canonical head after delBlock and reopens cleanly', async () => {
+    const common = new Common({ chain: TronMainnet })
+    const genesisBlock = createBlock({}, { common })
+    const db = new MapDB()
+
+    const bc1 = await createBlockchain({
+      db,
+      common,
+      genesisBlock,
+      validateBlocks: false,
+      validateConsensus: false,
+    })
+    const genesis = await bc1.getCanonicalHeadBlock()
+
+    const b1 = createBlock(
+      {
+        header: {
+          number: 1n,
+          parentHash: genesis.hash(),
+          timestamp: genesis.header.timestamp + 1n,
+        },
+      },
+      { common },
+    )
+    const b2 = createBlock(
+      { header: { number: 2n, parentHash: b1.hash(), timestamp: b1.header.timestamp + 1n } },
+      { common },
+    )
+    await bc1.putBlock(b1)
+    await bc1.putBlock(b2)
+    assert.strictEqual((await bc1.getCanonicalHeadBlock()).header.number, 2n)
+
+    // 1. 删除规范链区块 2
+    await bc1.delBlock(b2.hash())
+    assert.strictEqual((await bc1.getCanonicalHeadBlock()).header.number, 1n)
+
+    // 2. 重新从数据库打开，验证不再抛出缺失 Header 异常，且链头正确恢复为区块 1
+    const bc2 = await createBlockchain({
+      db,
+      common,
+      genesisBlock,
+      validateBlocks: false,
+      validateConsensus: false,
+    })
+    const headBlock = await bc2.getCanonicalHeadBlock()
+    assert.strictEqual(
+      headBlock.header.number,
+      1n,
+      'Reopened blockchain must recognize block 1 as head',
+    )
+    assert.deepEqual(headBlock.hash(), b1.hash())
+
+    // 3. 验证可以无误导入后续新区块
+    const b2New = createBlock(
+      { header: { number: 2n, parentHash: b1.hash(), timestamp: b1.header.timestamp + 2n } },
+      { common },
+    )
+    await bc2.putBlock(b2New)
+    assert.strictEqual((await bc2.getCanonicalHeadBlock()).header.number, 2n)
+  })
+
   it('should put one block at a time', async () => {
     const blocks = generateBlocks(15)
     const blockchain = await createBlockchain({

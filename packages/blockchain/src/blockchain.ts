@@ -854,12 +854,9 @@ export class Blockchain implements BlockchainInterface {
    * @param blockHash - The hash of the block to be deleted
    */
   async delBlock(blockHash: Uint8Array) {
-    // Q: is it safe to make this not wait for a lock? this is called from
-    // `BlockchainTestsRunner` in case `runBlock` throws (i.e. the block is invalid).
-    // But is this the way to go? If we know this is called from the
-    // iterator we are safe, but if this is called from anywhere
-    // else then this might lead to a concurrency problem?
-    await this._delBlock(blockHash)
+    await this.runWithLock<void>(async () => {
+      await this._delBlock(blockHash)
+    })
   }
 
   /**
@@ -868,36 +865,53 @@ export class Blockchain implements BlockchainInterface {
   private async _delBlock(blockHash: Uint8Array) {
     const dbOps: DBOp[] = []
 
-    // get header
-    const header = await this._getHeader(blockHash)
-    const blockHeader = header
-    const blockNumber = blockHeader.number
-    const parentHash = blockHeader.parentHash
+    const oldHeads = Object.assign({}, this._heads)
+    const oldHeadHeaderHash = this._headHeaderHash
+    const oldHeadBlockHash = this._headBlockHash
 
-    // check if block is in the canonical chain
-    const canonicalHash = await this.safeNumberToHash(blockNumber)
+    try {
+      // get header
+      const header = await this._getHeader(blockHash)
+      const blockHeader = header
+      const blockNumber = blockHeader.number
+      const parentHash = blockHeader.parentHash
 
-    const inCanonical = canonicalHash !== false && equalsBytes(canonicalHash, blockHash)
+      // check if block is in the canonical chain
+      const canonicalHash = await this.safeNumberToHash(blockNumber)
 
-    // delete the block, and if block is in the canonical chain, delete all
-    // children as well
-    await this._delChild(blockHash, blockNumber, inCanonical ? parentHash : null, dbOps)
+      const inCanonical = canonicalHash !== false && equalsBytes(canonicalHash, blockHash)
 
-    // delete all number to hash mappings for deleted block number and above
-    if (inCanonical) {
-      await this._deleteCanonicalChainReferences(blockNumber, parentHash, dbOps)
-    }
+      // delete the block, and if block is in the canonical chain, delete all
+      // children as well
+      await this._delChild(blockHash, blockNumber, inCanonical ? parentHash : null, dbOps)
 
-    await this.dbManager.batch(dbOps)
+      // delete all number to hash mappings for deleted block number and above
+      if (inCanonical) {
+        await this._deleteCanonicalChainReferences(blockNumber, parentHash, dbOps)
+      }
 
-    if (this._deletedBlocks.length > 0) {
-      this.events.emit('deletedCanonicalBlocks', this._deletedBlocks)
-      for (const block of this._deletedBlocks)
-        this.DEBUG &&
-          this._debug(
-            `delete stale canonical block number=${block.header.number} hash=${blockHash})}`,
-          )
-      this._deletedBlocks = []
+      const ops = inCanonical ? dbOps.concat(this._saveHeadOps()) : dbOps
+      await this.dbManager.batch(ops)
+
+      if (inCanonical && this._hardforkByHeadBlockNumber) {
+        const parentHeader = await this._getHeader(parentHash, blockNumber - BIGINT_1)
+        await this.checkAndTransitionHardForkByNumber(parentHeader.number, parentHeader.timestamp)
+      }
+
+      if (this._deletedBlocks.length > 0) {
+        this.events.emit('deletedCanonicalBlocks', this._deletedBlocks)
+        for (const block of this._deletedBlocks)
+          this.DEBUG &&
+            this._debug(
+              `delete stale canonical block number=${block.header.number} hash=${bytesToHex(block.hash())}`,
+            )
+        this._deletedBlocks = []
+      }
+    } catch (e) {
+      this._heads = oldHeads
+      this._headHeaderHash = oldHeadHeaderHash
+      this._headBlockHash = oldHeadBlockHash
+      throw e
     }
   }
 
