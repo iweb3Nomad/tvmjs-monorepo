@@ -9,8 +9,17 @@ import { InvalidParamsError } from '../provider.ts'
 
 import type { InterpreterStep } from '@tvmjs/tvm'
 import type { Address } from '@tvmjs/util'
+import type { VM } from '@tvmjs/vm'
 import type { TronTxRecord } from '../core/blockStore.ts'
 import type { NodeCore } from '../core/node.ts'
+
+export interface TraceOptions {
+  disableStorage?: boolean
+  disableMemory?: boolean
+  disableStack?: boolean
+  limit?: number
+  timeout?: number | string
+}
 
 export interface TransactionTrace {
   failed: boolean
@@ -27,7 +36,7 @@ export interface StorageRange {
 /** Transaction replay and current-state storage inspection. */
 export interface DebugApi {
   /** Trace a 32-byte transaction ID, with or without a 0x prefix. */
-  traceTransaction(txid: string): Promise<TransactionTrace>
+  traceTransaction(txid: string, options?: TraceOptions): Promise<TransactionTrace>
   storageRangeAt(
     block: string | number | bigint | null,
     txIndex: number,
@@ -157,42 +166,80 @@ function traceGasCost(step: InterpreterStep): number {
  * Replay on this transaction's pre-execution state, including earlier writes
  * in the same block, collecting structLogs from interpreter step events.
  */
-async function traceTransaction(node: NodeCore, record: TronTxRecord): Promise<TransactionTrace> {
-  if (record.blockNumber === undefined) {
-    throw new Error('transaction has no block assigned')
-  }
-  const execution = record.execution
-  if (execution === undefined) {
-    throw new Error('transaction did not execute in the VM, no trace available')
-  }
+async function traceTransaction(
+  vmCopy: VM,
+  record: TronTxRecord,
+  options: TraceOptions = {},
+): Promise<TransactionTrace> {
+  const execution = record.execution!
 
-  const vmCopy = await node.vm.shallowCopy()
   await vmCopy.stateManager.setStateRoot(execution.stateRoot)
 
   const structLogs: StructLog[] = []
+  const maxSteps = options.limit ?? 20000
+  const disableStorage = options.disableStorage ?? false
+  const disableMemory = options.disableMemory ?? false
+  const disableStack = options.disableStack ?? false
+  const timeoutMs =
+    typeof options.timeout === 'number'
+      ? options.timeout
+      : typeof options.timeout === 'string'
+        ? parseInt(options.timeout, 10)
+        : 5000
+  const deadline = Date.now() + (Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : 5000)
+
   let touched = new Map<string, Set<string>>()
   const checkpoints: (typeof touched)[] = []
+  const currentStorageCache = new Map<string, Record<string, string>>()
+
   vmCopy.tvm.events?.on('beforeMessage', () => {
     checkpoints.push(new Map([...touched].map(([address, slots]) => [address, new Set(slots)])))
+    currentStorageCache.clear()
   })
   vmCopy.tvm.events?.on('afterMessage', (result) => {
     const previous = checkpoints.pop()!
     if (result.execResult.exceptionError !== undefined) touched = previous
+    currentStorageCache.clear()
   })
   let captureError: unknown
+  let stepCount = 0
+
   const captureStep = async (step: InterpreterStep): Promise<void> => {
+    stepCount++
+    if (stepCount > maxSteps) {
+      return
+    }
+    if (Date.now() > deadline) {
+      throw new Error('trace execution timeout')
+    }
+
     const address = step.address.toString()
-    const slots = touched.get(address) ?? new Set<string>()
-    touched.set(address, slots)
-    const storage: Record<string, string> = {}
-    for (const slot of slots) {
-      const value = await step.stateManager.getStorage(step.address, hexToBytes(`0x${slot}`))
-      storage[slot] = bareHex(setLengthLeft(value, 32))
+    let storage: Record<string, string> = {}
+    if (!disableStorage) {
+      const slots = touched.get(address) ?? new Set<string>()
+      touched.set(address, slots)
+      let cachedStorage = currentStorageCache.get(address)
+      if (cachedStorage === undefined) {
+        cachedStorage = {}
+        for (const slot of slots) {
+          const value = await step.stateManager.getStorage(step.address, hexToBytes(`0x${slot}`))
+          cachedStorage[slot] = bareHex(setLengthLeft(value, 32))
+        }
+        currentStorageCache.set(address, cachedStorage)
+      }
+      storage = { ...cachedStorage }
     }
+
     const memory: string[] = []
-    for (let i = 0; i < step.memory.length; i += 32) {
-      memory.push(bytesToHex(step.memory.subarray(i, i + 32)).slice(2))
+    if (!disableMemory) {
+      const maxWords = 1024
+      const totalWords = Math.ceil(step.memory.length / 32)
+      const wordsToSlice = Math.min(totalWords, maxWords)
+      for (let i = 0; i < wordsToSlice * 32; i += 32) {
+        memory.push(bytesToHex(step.memory.subarray(i, i + 32)).slice(2))
+      }
     }
+
     structLogs.push({
       depth: step.depth + 1,
       error: '',
@@ -201,11 +248,12 @@ async function traceTransaction(node: NodeCore, record: TronTxRecord): Promise<T
       memory,
       op: step.opcode.name,
       pc: step.pc,
-      stack: step.stack.map(padHex64),
+      stack: disableStack ? [] : step.stack.map(padHex64),
       storage,
     })
+
     // The current opcode has not executed yet; its slot belongs to subsequent snapshots.
-    if (step.opcode.name === 'SLOAD' || step.opcode.name === 'SSTORE') {
+    if (!disableStorage && (step.opcode.name === 'SLOAD' || step.opcode.name === 'SSTORE')) {
       const slot = step.stack[step.stack.length - 1]
       if (slot !== undefined) {
         const key = padHex64(slot)
@@ -214,7 +262,11 @@ async function traceTransaction(node: NodeCore, record: TronTxRecord): Promise<T
           step.opcode.name === 'SSTORE' ||
           (await step.stateManager.getStorage(step.address, hexToBytes(`0x${key}`))).length > 0
         ) {
-          slots.add(key)
+          const slots = touched.get(address)!
+          if (!slots.has(key) || step.opcode.name === 'SSTORE') {
+            slots.add(key)
+            currentStorageCache.delete(address)
+          }
         }
       }
     }
@@ -241,13 +293,19 @@ async function traceTransaction(node: NodeCore, record: TronTxRecord): Promise<T
 
 export function createDebugApi(node: NodeCore): DebugApi {
   return {
-    traceTransaction: (txid) =>
-      node.withWriteLock(async () => {
-        const id = transactionHash(txid).slice(2)
+    traceTransaction: async (txid, options) => {
+      const id = transactionHash(txid).slice(2)
+      const { record, vmCopy } = await node.withWriteLock(async () => {
         const record = node.txs.get(id)
         if (record === undefined) throw new Error(`transaction ${id} not found`)
-        return traceTransaction(node, record)
-      }),
+        if (record.blockNumber === undefined) throw new Error('transaction has no block assigned')
+        if (record.execution === undefined)
+          throw new Error('transaction did not execute in the VM, no trace available')
+        const vmCopy = await node.vm.shallowCopy()
+        return { record, vmCopy }
+      })
+      return traceTransaction(vmCopy, record, options)
+    },
     storageRangeAt: (ref, txIndex, account, startKey, limit) =>
       node.withWriteLock(async () => {
         parseInteger(txIndex, 'txIndex', { max: 0n })

@@ -630,4 +630,67 @@ describe('namespaced development APIs', () => {
     })
     assert.lengthOf((await other.admin.accounts()).privateKeys, 10)
   })
+
+  it('honors trace options (disableStorage, disableMemory, disableStack, limit)', async () => {
+    await node.tre.setAccountStorageAt(receiver, '00', '2a')
+    await node.tre.setAccountCode(receiver, '6000545000')
+    await node.tre.unlockedAccounts([owner])
+    const built = await provider.request({
+      method: 'wallet/triggersmartcontract',
+      params: {
+        owner_address: owner,
+        contract_address: receiver,
+        data: '00',
+        fee_limit: 100_000_000,
+      },
+    })
+    const tx = built.transaction!
+    await provider.request({ method: 'wallet/broadcasttransaction', params: tx })
+
+    const options = {
+      disableMemory: true,
+      disableStorage: true,
+      disableStack: true,
+      limit: 2,
+    }
+    const trace = await node.debug.traceTransaction(tx.txID, options)
+    assert.isAtMost(trace.structLogs.length, 2, 'must not exceed limit')
+    for (const log of trace.structLogs) {
+      assert.deepEqual(log.memory, [], 'memory should be empty when disableMemory is true')
+      assert.deepEqual(log.storage, {}, 'storage should be empty when disableStorage is true')
+      assert.deepEqual(log.stack, [], 'stack should be empty when disableStack is true')
+    }
+
+    const rpcTrace = (await rpc('debug_traceTransaction', [
+      `0x${tx.txID}`,
+      options,
+    ])) as typeof trace
+    assert.isAtMost(rpcTrace.structLogs.length, 2)
+    assert.deepEqual(rpcTrace.structLogs[0].memory, [])
+  })
+
+  it('allows concurrent block mining while traceTransaction is executing', async () => {
+    await node.tre.setAccountCode(receiver, '60005000')
+    await node.tre.unlockedAccounts([owner])
+    const built = await provider.request({
+      method: 'wallet/triggersmartcontract',
+      params: {
+        owner_address: owner,
+        contract_address: receiver,
+        data: '00',
+        fee_limit: 100_000_000,
+      },
+    })
+    const tx = built.transaction!
+    await provider.request({ method: 'wallet/broadcasttransaction', params: tx })
+
+    let mineFinished = false
+    const tracePromise = node.debug.traceTransaction(tx.txID)
+    const minePromise = node.tre.mine(1).then(() => {
+      mineFinished = true
+    })
+
+    await Promise.all([tracePromise, minePromise])
+    assert.isTrue(mineFinished, 'mining should complete successfully')
+  })
 })

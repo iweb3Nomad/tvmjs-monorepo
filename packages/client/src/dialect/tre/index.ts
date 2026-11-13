@@ -4,7 +4,7 @@ import { TronWeb } from 'tronweb'
 
 import { accountsFromMnemonic } from '../../config.ts'
 import { MAX_BLOCK_TIME_SECONDS, MAX_MINE_BLOCKS } from '../../core/validation.ts'
-import { isCurrentRef } from '../../development/debug.ts'
+import { type TraceOptions, isCurrentRef } from '../../development/debug.ts'
 import { developmentApi } from '../../development/index.ts'
 import { INT64_MAX } from '../../intBounds.ts'
 import { InvalidParamsError } from '../../provider.ts'
@@ -133,9 +133,15 @@ export function registerTreDialect(registry: Registry): void {
     ),
   )
 
-  registry.register('debug_traceTransaction', (node, params) =>
-    developmentApi(node).debug.traceTransaction(bytesToHex(decodeHash(args(params, 1)[0]))),
-  )
+  registry.register('debug_traceTransaction', (node, params) => {
+    const list = args(params, 1, 2)
+    const txid = bytesToHex(decodeHash(list[0]))
+    const options =
+      list.length > 1 && typeof list[1] === 'object' && list[1] !== null
+        ? (list[1] as TraceOptions)
+        : undefined
+    return developmentApi(node).debug.traceTransaction(txid, options)
+  })
 
   registry.register('debug_storageRangeAt', (node, params) => {
     const [ref, txIndex, account, startKey, limit] = args(params, 5)

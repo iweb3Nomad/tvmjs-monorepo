@@ -1,6 +1,6 @@
 import type { NodeAccounts } from './accounts.ts'
 import type { TemporaryAccountsOptions } from './development/admin.ts'
-import type { StorageRange, TransactionTrace } from './development/debug.ts'
+import type { StorageRange, TraceOptions, TransactionTrace } from './development/debug.ts'
 import type { BytesInput, IntegerInput } from './input.ts'
 import type {
   AddressParams,
@@ -224,7 +224,7 @@ interface BaseRPCMethods {
     true
   >
   tre_unlockedAccounts: Entry<readonly [addresses: string | readonly string[]], true>
-  debug_traceTransaction: Entry<readonly [txid: string], TransactionTrace>
+  debug_traceTransaction: Entry<readonly [txid: string, options?: TraceOptions], TransactionTrace>
   debug_storageRangeAt: Entry<
     readonly [
       block: string | number | bigint | null,
