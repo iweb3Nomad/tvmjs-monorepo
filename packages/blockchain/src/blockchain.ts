@@ -43,6 +43,29 @@ import type {
   OnBlock,
 } from './types.ts'
 
+let asyncLocalStorageInstance: any
+let asyncLocalStorageLoaded = false
+
+async function getBlockchainAsyncLocalStorage(): Promise<any> {
+  if (asyncLocalStorageLoaded) return asyncLocalStorageInstance
+  asyncLocalStorageLoaded = true
+  if ((globalThis as any).AsyncLocalStorage) {
+    asyncLocalStorageInstance = new (globalThis as any).AsyncLocalStorage()
+    return asyncLocalStorageInstance
+  }
+  try {
+    if (typeof process !== 'undefined' && process.versions?.node) {
+      const hooks = await import(/* @vite-ignore */ 'node:async_hooks')
+      if (hooks?.AsyncLocalStorage) {
+        asyncLocalStorageInstance = new hooks.AsyncLocalStorage()
+      }
+    }
+  } catch {
+    // Ignored in browsers or non-Node environments
+  }
+  return asyncLocalStorageInstance
+}
+
 /**
  * Blockchain implementation to create and maintain a valid canonical chain
  * of block headers or blocks with support for reorgs and the ability to provide
@@ -193,20 +216,49 @@ export class Blockchain implements BlockchainInterface {
     return copiedBlockchain
   }
 
+  private _currentLockContext: symbol | undefined
+  private _lockDepth: number = 0
+
   /**
    * Run a function after acquiring a lock. It is implied that we have already
    * initialized the module (or we are calling this from the init function, like
-   * `_setCanonicalGenesisBlock`)
+   * `_setCanonicalGenesisBlock`). Supports reentrancy when invoked within the same
+   * asynchronous execution context without breaking browser compatibility.
    * @param action - function to run after acquiring a lock
    * @hidden
    */
   private async runWithLock<T>(action: () => Promise<T>): Promise<T> {
-    try {
+    const als = await getBlockchainAsyncLocalStorage()
+    if (als) {
+      const currentContext = als.getStore()
+      if (currentContext !== undefined && this._currentLockContext === currentContext) {
+        this._lockDepth++
+        try {
+          return await action()
+        } finally {
+          this._lockDepth--
+        }
+      }
       await this._lock.acquire()
-      const value = await action()
-      return value
-    } finally {
-      this._lock.release()
+      const contextId = Symbol('blockchain-lock')
+      this._currentLockContext = contextId
+      this._lockDepth = 1
+      try {
+        return await als.run(contextId, async () => {
+          return await action()
+        })
+      } finally {
+        this._lockDepth = 0
+        this._currentLockContext = undefined
+        this._lock.release()
+      }
+    } else {
+      await this._lock.acquire()
+      try {
+        return await action()
+      } finally {
+        this._lock.release()
+      }
     }
   }
 
@@ -1036,8 +1088,16 @@ export class Blockchain implements BlockchainInterface {
               }
             }
 
+            // Check whether nextBlock was deleted during onBlock
+            const canonicalHash = await this.safeNumberToHash(nextBlockNumber)
+            if (canonicalHash === false) {
+              // The block was deleted from the canonical chain. Abort iteration immediately
+              // so the iterator cursor does not point to a deleted block.
+              break
+            }
+
             // if there was no reorg, update head
-            if (!reorgWhileOnBlock) {
+            if (!reorgWhileOnBlock && equalsBytes(canonicalHash, nextBlock.hash())) {
               this._heads[name] = nextBlock.hash()
               lastBlock = nextBlock
               nextBlockNumber++

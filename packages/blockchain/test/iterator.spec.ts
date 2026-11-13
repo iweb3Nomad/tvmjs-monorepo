@@ -188,4 +188,61 @@ describe('blockchain test', () => {
       assert.fail()
     }
   })
+
+  it('should not deadlock when deleting block in iterator callback and not advance cursor to deleted block', async () => {
+    const { blockchain, blocks, error } = await generateBlockchain(10)
+    assert.strictEqual(error, null, 'no error')
+
+    let deleted = false
+    await blockchain.iterator('test-del', async (block: Block) => {
+      if (block.header.number === 5n) {
+        await blockchain.delBlock(block.hash())
+        deleted = true
+      }
+    })
+
+    assert.isTrue(deleted, 'should have executed delBlock in callback without deadlocking')
+    // Head should remain at block 4 (parent of deleted block 5), not pointing to deleted block 5
+    const head = await blockchain.getIteratorHead('test-del')
+    assert.strictEqual(head.header.number, 4n, 'iterator head must not advance to deleted block 5')
+    assert.deepEqual(head.hash(), blocks[4].hash(), 'iterator head must match block 4')
+  })
+
+  it('should preserve mutual exclusion for concurrent external writes during iteration', async () => {
+    const { blockchain, error } = await generateBlockchain(5)
+    assert.strictEqual(error, null, 'no error')
+
+    let inCallback = false
+    let externalWriteStarted = false
+    let externalWriteFinished = false
+
+    // An external caller spawned outside the iterator's async context
+    const externalTask = (async () => {
+      while (!inCallback) {
+        await new Promise((r) => setTimeout(r, 5))
+      }
+      externalWriteStarted = true
+      await blockchain.resetCanonicalHead(1n)
+      externalWriteFinished = true
+    })()
+
+    await blockchain.iterator('test-lock', async (block: Block) => {
+      if (block.header.number === 2n) {
+        inCallback = true
+        // Wait while in callback; externalTask is attempting to acquire the lock
+        await new Promise((r) => setTimeout(r, 40))
+        assert.isTrue(
+          externalWriteStarted,
+          'external write should have started while iterator holds lock',
+        )
+        assert.isFalse(
+          externalWriteFinished,
+          'external write must be blocked by the lock while iterator is running',
+        )
+      }
+    })
+
+    await externalTask
+    assert.isTrue(externalWriteFinished, 'external write completes after iterator releases lock')
+  })
 })
