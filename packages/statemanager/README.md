@@ -1,4 +1,4 @@
-# @tvmjs/statemanager `1.2.0`
+# @tvmjs/statemanager `1.3.0`
 
 | Library to provide high level access to TRON-compatible state. Part of the [TVMJS](https://github.com/tronweb3/tvmjs-monorepo) project, forked from [EthereumJS](https://github.com/ethereumjs/ethereumjs-monorepo). |
 | --- |
@@ -65,9 +65,15 @@ This library by default uses JavaScript implementations for the basic standard c
 
 ### Local TRC-10 registry
 
-`putAccount()` seeds an in-memory Token registry from `Account.asset` keys. `tokenIdExists()` queries these locally supplied IDs, not the network's asset issuance database. Checkpoints roll back new registrations along with account state; only the outermost commit makes registrations permanent. Loading a trie root or an account proof alone does not reconstruct this registry. When initializing a separate instance from external state, supply the required Token account data through `putAccount()` before executing Token transactions.
+`putAccount()` seeds a local Token registry from `Account.asset` keys. `tokenIdExists()` queries these locally supplied IDs, not the network's asset issuance database. Known IDs remain registered after their holders are deleted. Checkpoints roll back new registrations along with account state; only the outermost commit makes registrations permanent. `flush()` persists the registry, including when the account trie becomes empty. Cold instances load this metadata before writes; databases without registry metadata are scanned when possible. A partial account proof cannot reconstruct the full issuance history; supply the required account data before executing Token transactions.
 
-`shallowCopy()` independently copies the registry at the state before the outermost open checkpoint, matching its copied trie root. Pending registrations from that checkpoint or any nested commit are excluded. Account caches are not copied; flush initialization writes before copying, or finish the outermost commit. Registrations and balances subsequently changed in one instance do not mutate the other instance's snapshot.
+Registry contents are encoded once per change and stored by their hash. Account roots store small references to those contents; repeated flushes of unchanged state skip registry writes. Legacy root records containing full ID lists remain readable.
+
+`shallowCopy()` independently copies the registry at the state before the outermost open checkpoint, matching its copied trie root. Pending registrations from that checkpoint or any nested commit are excluded. Account caches are not copied; flush initialization writes before copying, or finish the outermost commit. Registrations and balances subsequently changed in one instance do not mutate the other instance's snapshot. Copies are temporary by default: automatic flush/commit never writes registry metadata to the shared database. To keep a persistent branch, use `shallowCopy(true, { persistTokenRegistry: true })`, which allocates a separate write namespace.
+
+Use `adoptState(copy)` to publish a temporary execution result: it transfers both the account root and the complete registry, persists the registry in the receiver's namespace, and avoids scanning the account tree. Both instances must have no open checkpoints and the receiver must be able to read the copied trie root from their shared database. A persistence failure preserves the receiver's previous state.
+
+Account roots do not commit to token history: two histories can have identical accounts after a token's last holder is deleted. `setStateRoot(root)` restores the latest registry stored for that root in the current branch (falling back to ancestor namespaces). Use `getStateSnapshot()` and `setStateSnapshot(snapshot)` to explicitly save and restore an exact account root plus an immutable token-registry hash, even when several histories share the empty root. These methods require no open checkpoints; requesting a snapshot explicitly persists its registry blob, including on a temporary copy. To reopen a persisted branch, supply its snapshot's `tokenRegistryNamespace` in `MerkleStateManagerOpts`; the database retains its ancestor namespaces, and restoring a snapshot never changes the receiving instance's write namespace. Registry database read and write failures propagate to callers, and a failed root switch preserves the previous state.
 
 ### Usage example
 
