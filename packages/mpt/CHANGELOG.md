@@ -8,6 +8,13 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/)
 
 ## Unreleased
 
+### Release 1.0.3 preparation
+
+- Preserve branch values and prefixed database keys when deleting nodes; authenticate range-proof boundaries without accepting a different trie root.
+- Restore the outermost checkpoint root when discarding checkpoints or calling `shallowCopy(false)`. Retain rollback information after failed writes and keep persisted roots aligned with committed nodes.
+- Preserve shared nodes during pruning, rebuild tracking for existing roots and changed prefixes, and maintain checkpoint deltas without cloning the full graph on every checkpoint.
+- Publish before `@tvmjs/block@1.2.1`, `@tvmjs/blockchain@1.3.0`, `@tvmjs/statemanager@1.3.0` and `@tvmjs/vm@1.2.1`; each pins `@tvmjs/mpt@1.0.3`.
+
 ### Bug Fixes
 
 - Retain the final checkpoint and its pending changes until the database batch succeeds. Failed commits remain readable and can be retried or reverted to the previous root.
