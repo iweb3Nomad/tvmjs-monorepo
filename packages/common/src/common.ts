@@ -57,6 +57,31 @@ function stableStringify(value: unknown): string {
  * Only TRON execution profiles are accepted. Geth genesis parsing remains
  * available as a data utility, but does not create a supported execution profile.
  */
+/** java-tron release whose fork-gated rules TVMJS follows unless configured otherwise. */
+export const DEFAULT_FORK_VERSION = '4.8.2.3'
+
+function parseForkVersion(version: string): number[] {
+  if (typeof version !== 'string' || !/^\d+(\.\d+)*$/.test(version)) {
+    throw EthereumJSErrorWithoutCode(
+      `Invalid fork version: ${String(version)} (expected a dotted java-tron version such as 4.8.2.3)`,
+    )
+  }
+  const segments = version.split('.').map(Number)
+  if (segments.some((segment) => !Number.isSafeInteger(segment))) {
+    throw EthereumJSErrorWithoutCode(`Invalid fork version: ${version}`)
+  }
+  return segments
+}
+
+/** Missing trailing segments count as zero, so `4.8.2` equals `4.8.2.0`. */
+function compareForkVersions(a: number[], b: number[]): number {
+  for (let i = 0; i < Math.max(a.length, b.length); i++) {
+    const diff = (a[i] ?? 0) - (b[i] ?? 0)
+    if (diff !== 0) return diff
+  }
+  return 0
+}
+
 export class Common {
   readonly DEFAULT_HARDFORK: string | Hardfork
 
@@ -70,6 +95,7 @@ export class Common {
   protected _paramsCache: ParamsConfig = {}
   protected _activatedEIPsCache: number[] = []
   protected _activatedProposals: number[] = []
+  protected _forkVersion: number[] = parseForkVersion(DEFAULT_FORK_VERSION)
 
   protected HARDFORK_CHANGES: [string, HardforkConfig][]
 
@@ -136,6 +162,9 @@ export class Common {
         }
       }
       this._activatedProposals = [...new Set(activatedProposals)].sort((a, b) => a - b)
+    }
+    if (opts.forkVersion !== undefined) {
+      this._forkVersion = parseForkVersion(opts.forkVersion)
     }
     this.customCrypto = { ...opts.customCrypto }
 
@@ -530,6 +559,24 @@ export class Common {
   }
 
   /**
+   * The java-tron fork version this execution follows, as set by
+   * {@link CommonOpts.forkVersion} (default `4.8.2.3`).
+   */
+  forkVersion(): string {
+    return this._forkVersion.join('.')
+  }
+
+  /**
+   * Whether the configured fork version is at or above `version`, the local
+   * counterpart of java-tron's `ForkController.pass()`. Versions compare
+   * numerically segment by segment, so `4.8.2` < `4.8.2.2` < `4.8.2.3`.
+   * @param version - dotted java-tron version, e.g. `4.8.2.2`
+   */
+  isForkVersionPassed(version: string): boolean {
+    return compareForkVersions(this._forkVersion, parseForkVersion(version)) >= 0
+  }
+
+  /**
    * Compare execution settings supplied to different layers of a VM. Libraries
    * add their own parameter dictionaries during initialization, so parameters
    * only conflict when both instances already define a different active value.
@@ -543,6 +590,7 @@ export class Common {
       this.hardfork() !== other.hardfork() ||
       !sameIds(this._activatedEIPsCache, other._activatedEIPsCache) ||
       !sameIds(this._activatedProposals, other._activatedProposals) ||
+      compareForkVersions(this._forkVersion, other._forkVersion) !== 0 ||
       stableStringify(this._chainParams.consensus) !==
         stableStringify(other._chainParams.consensus) ||
       // Network genesis metadata must not be replaced by an execution-only instance.
@@ -946,6 +994,7 @@ export class Common {
       params: this._params,
       eips: this._eips,
       activatedProposals: this._activatedProposals,
+      forkVersion: this.forkVersion(),
       customCrypto: this.customCrypto,
     })
   }

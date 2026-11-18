@@ -12,6 +12,7 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/)
 
 ### Features
 
+- Prepare `1.3.0`. Add `CommonOpts.forkVersion` (default `'4.8.2.3'`), `Common.forkVersion()` and `Common.isForkVersionPassed()`, the local counterpart of java-tron's `ForkController` for fork-gated execution rules. Versions compare numerically per segment, are preserved by `copy()` and take part in `isCompatibleWith()`; malformed versions throw.
 - Default `TronMainnet` to Proposal 65 so direct TVM use applies its current memory-opcode Energy. Add `createCurrentTronMainnetCommon()` with the complete v1.2.0 client settings (proposals 65/96 and CLZ), and retain explicit historical overrides including `activatedProposals: []`.
 
 ### Breaking Changes

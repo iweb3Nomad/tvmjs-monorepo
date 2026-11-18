@@ -78,6 +78,15 @@ console.log(common.isActivatedEIP(7939)) // true
 
 EIP-2929 cold/warm pricing, EIP-3529 refund rules and EIP-3651 coinbase warming are disabled and cannot be enabled explicitly. EIP-2930 remains available for transaction encoding; access lists do not change TRON Energy costs. See [TVM Energy accounting](../tvm/README.md#tron-energy-accounting) for the reference schedule and its boundaries.
 
+### Fork version
+
+Some java-tron rules are gated by node fork versions rather than proposals (java-tron's `ForkController`). `forkVersion` selects which of these apply; it defaults to `'4.8.2.3'`, the reference release. `common.isForkVersionPassed('4.8.2.2')` is true when the configured version is at or above the argument; versions compare numerically per segment.
+
+```ts
+const historical = new Common({ chain: TronMainnet, forkVersion: '4.7.0' })
+historical.isForkVersionPassed('4.7.1') // false
+```
+
 ## Contract size configuration in v1.2.0
 
 TRON deployments do not apply EIP-170 runtime code limits or EIP-3860 initcode limits and word metering. `isActivatedEIP(3860)` now returns `false`; explicit activation and `paramByEIP()` queries for EIP-3860 are rejected. Group `607` remains active for shared EXP, replay-protection and created-account nonce behavior, with TRON Energy overrides.
