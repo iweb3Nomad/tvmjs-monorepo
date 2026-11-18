@@ -1,3 +1,4 @@
+<!-- cspell:ignore broadcasthex -->
 # Changelog
 
 ## Unreleased
@@ -5,7 +6,7 @@
 - Prepare `1.1.0` with exact dependencies on `@tvmjs/common@1.3.0`, `@tvmjs/statemanager@1.3.0`, `@tvmjs/tvm@1.3.0` and `@tvmjs/vm@1.2.1`. Publish these dependencies before the client; the registry's existing statemanager `1.2.0` does not provide the `adoptState()` API used to publish successful deployments.
 - Pin `@tvmjs/block@1.2.1`; the updated dependency chain selects `@tvmjs/mpt@1.0.3` and `@tvmjs/binarytree@1.2.1` instead of the previously published implementations.
 - Preserve complete opcode and memory traces by default, subject to a 32 MiB estimated allocation budget. `runtime.maxTraceBytes` must be a safe integer of at least 64 KiB; invalid startup settings are rejected. Exceeding the budget aborts isolated replay and returns `trace size limit exceeded` (`-32000`) without partial data. A positive `limit` explicitly limits captured steps; `0` means unlimited steps within the budget.
-- Add `runtime.common.forkVersion` (default `'4.8.2.3'`), passed to every execution Common. Report java-tron whole-transaction rejections as `OUT_OF_TIME` with their exact runtime error text and the full energy limit billed. A deploy whose `new_contract` carries a non-empty `code_hash` or `trx_hash` fails this way from 4.8.2.2.
+- Add `runtime.common.forkVersion` (default `'4.8.2.3'`), passed to every execution Common. Report java-tron whole-transaction rejections as `OUT_OF_TIME` with their exact runtime error text and the full energy limit billed. A deploy whose `new_contract` carries a non-empty `code_hash` or `trx_hash` fails this way from 4.8.2.2, in block execution and trace replay alike; `wallet/broadcasthex` keeps both fields when decoding the protobuf.
 - Validate trace options and normalize duration units/defaults once at the shared API boundary, covering direct, provider and HTTP calls. Invalid options return `-32602`.
 
 - Reject chain parameters outside JavaScript's safe integer range during node creation and CLI configuration loading, preventing silently rounded fees and resource limits.

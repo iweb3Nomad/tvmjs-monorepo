@@ -36,6 +36,7 @@ export async function executeTransaction(
       ...(params.create === true
         ? {
             data: params.data,
+            contractHashFields: params.contractHashFields === true,
           }
         : {
             to: params.to,

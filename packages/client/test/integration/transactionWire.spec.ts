@@ -411,6 +411,65 @@ describe('canonical transaction wire data', () => {
     assert.strictEqual(stored.raw_data_hex, packet.rawHex)
   })
 
+  it('keeps code_hash from a hex deploy packet so the deployment guard applies', async () => {
+    const node = await TronNode.create()
+    const provider = new TronProvider(node)
+    const { privateKeys } = await node.admin.accounts()
+    const owner = TronWeb.address.fromPrivateKey(privateKeys[0]) as string
+    const unsigned = (await provider.request({
+      method: 'wallet/deploycontract',
+      params: {
+        owner_address: TronWeb.address.toHex(owner),
+        bytecode: '600160006000f3',
+        abi: [],
+        consume_user_resource_percent: 100,
+        origin_energy_limit: 1,
+        fee_limit: 100_000_000,
+      },
+    })) as unknown as SignedTronTx
+    const packet = signedPacket(privateKeys[0], unsigned, (raw) => {
+      const parameter = raw.getContractList()[0].getParameter()
+      const decoder = (
+        globalThis as unknown as {
+          TronWebProto: {
+            CreateSmartContract: {
+              deserializeBinary(bytes: Uint8Array): {
+                getNewContract(): { setCodeHash(value: Uint8Array): void }
+                serializeBinary(): Uint8Array
+              }
+            }
+          }
+        }
+      ).TronWebProto.CreateSmartContract
+      const create = decoder.deserializeBinary(parameter.getValue_asU8())
+      create.getNewContract().setCodeHash(new Uint8Array(32).fill(0xaa))
+      parameter.setValue(create.serializeBinary())
+    })
+
+    const sent = (await provider.request({
+      method: 'wallet/broadcasthex',
+      params: { transaction: packet.wireHex },
+    })) as { result?: boolean; txid?: string; transaction: string }
+    assert.isTrue(sent.result, JSON.stringify(sent))
+    const info = (await provider.request({
+      method: 'wallet/gettransactioninfobyid',
+      params: { value: packet.id },
+    })) as { receipt: { result?: string }; resMessage?: string }
+    assert.strictEqual(info.receipt.result, 'OUT_OF_TIME')
+    assert.strictEqual(
+      Buffer.from(info.resMessage ?? '', 'hex').toString(),
+      'CPU timeout for contract hash fields',
+    )
+    // replay agrees with the recorded outcome
+    const charged = (await provider.request({
+      method: 'wallet/gettransactioninfobyid',
+      params: { value: packet.id },
+    })) as { receipt: { energy_usage_total?: bigint } }
+    const trace = await node.debug.traceTransaction(packet.id, { disableMemory: true })
+    assert.isTrue(trace.failed)
+    assert.strictEqual(Number.parseInt(trace.gas, 16), Number(charged.receipt.energy_usage_total))
+  })
+
   it('keeps all contracts from a hex packet through structural validation', async () => {
     const node = await TronNode.create()
     const provider = new TronProvider(node)

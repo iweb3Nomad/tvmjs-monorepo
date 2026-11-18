@@ -259,18 +259,38 @@ function resourceName(value: number): 'BANDWIDTH' | 'ENERGY' | 'TRON_POWER' {
   return value === 1 ? 'ENERGY' : value === 2 ? 'TRON_POWER' : 'BANDWIDTH'
 }
 
-function smartContractVersion(bytes: Uint8Array): number | undefined {
+/**
+ * `new_contract` fields TronWeb's JSON decoding drops: the contract version and
+ * the `code_hash` / `trx_hash` bytes java-tron checks at deployment.
+ */
+function smartContractExtras(
+  bytes: Uint8Array,
+): { version?: number; code_hash?: string; trx_hash?: string } | undefined {
   const decoder = (
     globalThis as unknown as {
       TronWebProto?: {
         CreateSmartContract?: {
-          deserializeBinary(bytes: Uint8Array): { getNewContract(): { getVersion(): number } }
+          deserializeBinary(bytes: Uint8Array): {
+            getNewContract(): {
+              getVersion(): number
+              getCodeHash_asU8(): Uint8Array
+              getTrxHash_asU8(): Uint8Array
+            }
+          }
         }
       }
     }
   ).TronWebProto?.CreateSmartContract
-  const value = decoder?.deserializeBinary(bytes).getNewContract().getVersion()
-  return typeof value === 'number' ? value : undefined
+  const contract = decoder?.deserializeBinary(bytes).getNewContract()
+  if (contract === undefined) return undefined
+  const version = contract.getVersion()
+  const codeHash = contract.getCodeHash_asU8()
+  const trxHash = contract.getTrxHash_asU8()
+  return {
+    ...(typeof version === 'number' && version !== 0 ? { version } : {}),
+    ...(codeHash.length > 0 ? { code_hash: bytesToHex(codeHash).slice(2) } : {}),
+    ...(trxHash.length > 0 ? { trx_hash: bytesToHex(trxHash).slice(2) } : {}),
+  }
 }
 
 function authorityJSON(entry: AuthorityProto): TransactionAuthority {
@@ -401,11 +421,10 @@ function decodeHexTransaction(hex: string): SignedTronTx {
     }
   }
   if (first.type === 'CreateSmartContract') {
-    const version = smartContractVersion(valueBytes)
-    if (version !== undefined && version !== 0) {
+    const extras = smartContractExtras(valueBytes)
+    if (extras !== undefined) {
       const value = (first.parameter as { value: Record<string, unknown> }).value
-      const contract = value.new_contract as Record<string, unknown>
-      contract.version = version
+      Object.assign(value.new_contract as Record<string, unknown>, extras)
     }
   }
   if (rawPb.getRefBlockNum() !== 0) rawData.ref_block_num = rawPb.getRefBlockNum()
