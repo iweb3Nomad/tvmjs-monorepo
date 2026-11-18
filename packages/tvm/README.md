@@ -1,4 +1,4 @@
-<!-- cspell:ignore blockhashes Fusaka prehash subarray CALLDATACOPY CODECOPY dataloadn datasize datacopy -->
+<!-- cspell:ignore blockhashes Fusaka prehash subarray CALLDATACOPY CODECOPY dataloadn datasize datacopy selfdestructed -->
 
 # @tvmjs/tvm
 
@@ -182,6 +182,20 @@ Remove these retired keys from consumers of the public `paramsTVM` dictionary:
 The empty `1716` parameter group is also removed. Use `sloadGas`, `sstoreSetGas` and `sstoreResetGas` for the current TRON schedule. Supplying retired keys as custom parameters does not enable net metering, storage refunds or EIP-2929. Other entries in shared parameter groups remain available, including address costs used by the retained, inactive EOF implementation.
 
 `TVMError.errorMessages.CODESTORE_OUT_OF_GAS` is removed. Handle `OUT_OF_GAS` for insufficient code-deposit Energy; the failed creation is reverted, including storage, logs and value transfers. Internal CREATE/CREATE2 returns zero when the child fails.
+
+## Whole-transaction failures (OUT_OF_TIME)
+
+java-tron rejects some deterministic conditions with `OutOfTimeException`, which fails the entire transaction rather than the current call frame. `runCall()` reproduces this: every frame reverts, and the result has `exceptionError.error === 'CPU timeout'` (`TVMError.errorMessages.OUT_OF_TIME`), java-tron's exact text in `exceptionError.detail`, and `executionGasUsed` equal to the whole gas limit. `runCode()` propagates `TronOutOfTimeError` to the caller instead.
+
+The guards follow `Common.forkVersion` (default `4.8.2.3`):
+
+| Condition | From fork | Detail |
+| --- | --- | --- |
+| 0x0a validateMultiSign receives the same signer under different signature bytes | 4.7.1 | `CPU timeout for 0x0a executing` |
+| MODEXP with empty base and modulus and an exponent longer than 1024 bytes | 4.8.1.1 | `CPU timeout for modExp executing` |
+| SELFDESTRUCT to a beneficiary already self-destructed in the transaction | 4.8.2.2 | `CPU timeout for SELFDESTRUCT with selfdestructed beneficiary` |
+
+Before 4.7.1, a repeated 0x0a signer under different bytes adds its weight again, as java-tron did. Limits on actual CPU time are not modeled.
 
 ## Examples
 

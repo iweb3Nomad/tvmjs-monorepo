@@ -1,5 +1,5 @@
 import { EOFContainer, validateEOF } from './eof/container.ts'
-import { TVMError } from './errors.ts'
+import { TVMError, TronOutOfTimeError } from './errors.ts'
 import { Message } from './message.ts'
 import { getOpcodesForHF } from './opcodes/index.ts'
 import {
@@ -55,6 +55,7 @@ export type {
 
 export {
   EOFContainer,
+  TronOutOfTimeError,
   TVM,
   TVMError,
   TVMMockBlockchain,

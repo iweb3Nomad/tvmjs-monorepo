@@ -14,6 +14,7 @@ import {
   setLengthRight,
 } from '@tvmjs/util'
 
+import { checkOutOfTime } from '../errors.ts'
 import { OOGResult } from '../tvm.ts'
 
 import { getPrecompileName } from './index.ts'
@@ -159,6 +160,17 @@ export function precompile05(opts: PrecompileInput): ExecResult {
     let msg = `${pName} length values: maxSize(b/e/m)=${maxSize} bLen=${bLen} eLen=${eLen} mLen=${mLen} 96+b+e+m=${total} `
     msg += `data=${data} lengthMatch=${total === data}`
     opts._debug(msg)
+  }
+
+  // java-tron rejects an oversized exponent with empty base and modulus. Under
+  // EIP-7823 the length cap below rejects it first.
+  if (
+    !opts.common.isActivatedEIP(7823) &&
+    bLen === BIGINT_0 &&
+    mLen === BIGINT_0 &&
+    eLen > BIGINT_1024
+  ) {
+    checkOutOfTime(opts.common, '4.8.1.1', 'CPU timeout for modExp executing')
   }
 
   // Optimization: do not compute for b and m being 0 but return early

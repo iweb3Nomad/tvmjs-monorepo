@@ -27,7 +27,7 @@ import { EventEmitter } from 'eventemitter3'
 import { createEIP7708TransferLog } from './eip7708.ts'
 import { FORMAT } from './eof/constants.ts'
 import { isEOF } from './eof/util.ts'
-import { TVMError } from './errors.ts'
+import { TVMError, TronOutOfTimeError } from './errors.ts'
 import { Interpreter } from './interpreter.ts'
 import { Journal } from './journal.ts'
 import { TVMPerformanceLogger } from './logger.ts'
@@ -1004,6 +1004,21 @@ export class TVM implements TVMInterface {
     } catch (error) {
       if (this._optsCached.profiler?.enabled === true) {
         this.performanceLogger.cancelTimer()
+      }
+      // Every frame has already reverted on the way out; the transaction fails
+      // as a whole and forfeits its entire gas limit.
+      if (error instanceof TronOutOfTimeError) {
+        return {
+          execResult: {
+            returnValue: new Uint8Array(0),
+            executionGasUsed: opts.message?.gasLimit ?? opts.gasLimit ?? BigInt(0xffffff),
+            exceptionError: new TVMError(TVMError.errorMessages.OUT_OF_TIME, error.message),
+            logs: [],
+            selfdestruct: new Map(),
+            createdAddresses: new Set(),
+            gasRefund: BIGINT_0,
+          },
+        }
       }
       throw error
     } finally {

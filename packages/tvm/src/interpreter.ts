@@ -25,7 +25,7 @@ import { FORMAT, MAGIC, VERSION } from './eof/constants.ts'
 import { EOFContainerMode, validateEOF } from './eof/container.ts'
 import { setupEOF } from './eof/setup.ts'
 import { ContainerSectionType } from './eof/verify.ts'
-import { TVMError, TVMErrorTypeString } from './errors.ts'
+import { TVMError, TVMErrorTypeString, checkOutOfTime } from './errors.ts'
 import { type TVMPerformanceLogger, type Timer } from './logger.ts'
 import { Memory } from './memory.ts'
 import { Message } from './message.ts'
@@ -1353,6 +1353,16 @@ export class Interpreter {
 
   async _selfDestruct(toAddress: Address): Promise<void> {
     const selfdestructAddressHex = bytesToHex(this._env.address.bytes)
+
+    // The map holds every self-destruct this frame can see: ancestors and
+    // completed child calls, as java-tron's per-transaction self-destruct marks do.
+    if (this._result.selfdestruct.has(bytesToHex(toAddress.bytes))) {
+      checkOutOfTime(
+        this.common,
+        '4.8.2.2',
+        'CPU timeout for SELFDESTRUCT with selfdestructed beneficiary',
+      )
+    }
 
     // TRON: advance internal nonce for SELFDESTRUCT (java-tron increaseNonce behavior)
     // This happens on EVERY suicide() call, not just the first one

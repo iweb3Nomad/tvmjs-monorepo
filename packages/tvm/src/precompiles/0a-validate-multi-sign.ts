@@ -2,7 +2,7 @@ import { sha256 } from '@noble/hashes/sha2.js'
 import type { Permission } from '@tvmjs/util'
 import { Address, bigIntToBytes, bytesToHex, concatBytes, setLengthLeft } from '@tvmjs/util'
 
-import { TVMError } from '../errors.ts'
+import { TVMError, TronOutOfTimeError, checkOutOfTime } from '../errors.ts'
 import { OOGResult } from '../tvm.ts'
 import type { ExecResult } from '../types.ts'
 import { DataWord } from './dataWord.ts'
@@ -73,7 +73,9 @@ export async function precompile0a(opts: PrecompileInput): Promise<ExecResult> {
             }
             const recoveredAddr = recoverAddrBySign(sign, hash)
             if (executedAddrList.has(bytesToHex(recoveredAddr))) {
-              continue
+              // The same signer again under different signature bytes. Before
+              // 4.7.1 java-tron counted its weight a second time.
+              checkOutOfTime(opts.common, '4.7.1', 'CPU timeout for 0x0a executing')
             }
 
             const weight = getWeight(permission, recoveredAddr)
@@ -98,8 +100,8 @@ export async function precompile0a(opts: PrecompileInput): Promise<ExecResult> {
             }
           }
         }
-      } catch {
-        // ignore
+      } catch (e) {
+        if (e instanceof TronOutOfTimeError) throw e
       }
     }
 
@@ -109,7 +111,8 @@ export async function precompile0a(opts: PrecompileInput): Promise<ExecResult> {
       executionGasUsed: gasUsed,
       returnValue: returnData,
     }
-  } catch {
+  } catch (e) {
+    if (e instanceof TronOutOfTimeError) throw e
     return {
       executionGasUsed: opts.gasLimit,
       returnValue: new Uint8Array(),

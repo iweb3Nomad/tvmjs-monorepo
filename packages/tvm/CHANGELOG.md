@@ -10,7 +10,9 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/)
 
 ## Unreleased
 
-- Prepare `1.2.1`, pinning `@tvmjs/binarytree@1.2.1` and `@tvmjs/statemanager@1.3.0` so the execution stack uses the same proof, token-registry and copy behavior as the client.
+- Prepare `1.3.0`, pinning `@tvmjs/common@1.3.0`, `@tvmjs/binarytree@1.2.1` and `@tvmjs/statemanager@1.3.0` so the execution stack uses the same proof, token-registry and copy behavior as the client.
+- Model java-tron's `OutOfTimeException`: deterministic protocol rejections fail the whole transaction from any call depth. `TVM.runCall()` reverts every frame and returns `TVMError` `OUT_OF_TIME` (`'CPU timeout'`) with java-tron's exact text in the new `TVMError.detail`, consuming the whole gas limit. `TronOutOfTimeError` is exported; `runCode()` still throws it.
+- Apply the fork-gated java-tron guards within the supported scope, following `Common.forkVersion`: 0x0a validateMultiSign with the same signer under different signature bytes (4.7.1; earlier versions count the weight again), MODEXP with empty base and modulus and an exponent longer than 1024 bytes (4.8.1.1), and SELFDESTRUCT to a beneficiary already self-destructed in the transaction (4.8.2.2).
 - Preserve earlier memory snapshots across later writes and retain trace information when dynamic opcode charging fails.
 
 - Fix SSTORE overcharging after a slot has been written to zero in the same transaction. Track storage presence through successful child calls and nested rollback, and reset it at public execution boundaries, matching java-tron's storage row cache.
