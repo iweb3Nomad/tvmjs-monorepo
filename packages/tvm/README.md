@@ -194,6 +194,7 @@ The guards follow `Common.forkVersion` (default `4.8.2.3`):
 | 0x0a validateMultiSign receives the same signer under different signature bytes | 4.7.1 | `CPU timeout for 0x0a executing` |
 | MODEXP with empty base and modulus and an exponent longer than 1024 bytes | 4.8.1.1 | `CPU timeout for modExp executing` |
 | SELFDESTRUCT to a beneficiary already self-destructed in the transaction | 4.8.2.2 | `CPU timeout for SELFDESTRUCT with selfdestructed beneficiary` |
+| Top-level deployment with `runCall({ contractHashFields: true })`, any outcome except REVERT or an unaffordable code deposit | 4.8.2.2 | `CPU timeout for contract hash fields` |
 
 Before 4.7.1, a repeated 0x0a signer under different bytes adds its weight again, as java-tron did. Limits on actual CPU time are not modeled.
 

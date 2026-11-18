@@ -288,3 +288,61 @@ async function expectOutOfTime(pending: Promise<unknown> | unknown, message: str
   }
   assert.fail('expected TronOutOfTimeError')
 }
+
+describe('java-tron OUT_OF_TIME: deployment carrying contract hash fields', () => {
+  const ROOT_TX = new Uint8Array(32).fill(0xcd)
+  // init code returning the 1-byte runtime 0x00
+  const RETURNS_STOP = hexToBytes('0x600160006000f3')
+  const create = async (
+    initCode: Uint8Array,
+    { forkVersion = '4.8.2.3', contractHashFields = true, gasLimit = GAS_LIMIT } = {},
+  ) => {
+    const tvm = await createTVM({ common: commonAt(forkVersion) })
+    return tvm.runCall({
+      caller: CALLER,
+      data: initCode,
+      gasLimit,
+      rootTransactionId: ROOT_TX,
+      contractHashFields,
+    })
+  }
+
+  it('fails a successful deployment as a whole from 4.8.2.2', async () => {
+    const result = await create(RETURNS_STOP)
+    assertWholeTransactionFailed(result, 'CPU timeout for contract hash fields')
+    assert.isUndefined(result.createdAddress)
+  })
+
+  it('overrides a failed constructor, which leaves nothing to pay for the code', async () => {
+    const result = await create(hexToBytes('0xfe'))
+    assertWholeTransactionFailed(result, 'CPU timeout for contract hash fields')
+  })
+
+  it('keeps REVERT', async () => {
+    const result = await create(hexToBytes('0x60006000fd'))
+    assert.strictEqual(result.execResult.exceptionError?.error, TVMError.errorMessages.REVERT)
+  })
+
+  it('keeps an unaffordable code deposit as out of energy', async () => {
+    // returns 1,000 bytes of code: 200,000 Energy of deposit against a 30,000 limit
+    const result = await create(hexToBytes('0x6103e86000f3'), { gasLimit: 30_000n })
+    assert.strictEqual(result.execResult.exceptionError?.error, TVMError.errorMessages.OUT_OF_GAS)
+  })
+
+  it('deploys before 4.8.2.2, without the fields, and ignores them for calls', async () => {
+    for (const opts of [{ forkVersion: '4.8.2.1' }, { contractHashFields: false }]) {
+      const result = await create(RETURNS_STOP, opts)
+      assert.isUndefined(result.execResult.exceptionError, JSON.stringify(opts))
+      assert.isDefined(result.createdAddress)
+    }
+    const tvm = await createTVM({ common: commonAt('4.8.2.3') })
+    await tvm.stateManager.putCode(OUTER, hexToBytes('0x6001600055'))
+    const call = await tvm.runCall({
+      caller: CALLER,
+      to: OUTER,
+      gasLimit: GAS_LIMIT,
+      contractHashFields: true,
+    })
+    assert.isUndefined(call.execResult.exceptionError)
+  })
+})

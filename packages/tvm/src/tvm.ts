@@ -27,7 +27,7 @@ import { EventEmitter } from 'eventemitter3'
 import { createEIP7708TransferLog } from './eip7708.ts'
 import { FORMAT } from './eof/constants.ts'
 import { isEOF } from './eof/util.ts'
-import { TVMError, TronOutOfTimeError } from './errors.ts'
+import { TVMError, TronOutOfTimeError, checkOutOfTime } from './errors.ts'
 import { Interpreter } from './interpreter.ts'
 import { Journal } from './journal.ts'
 import { TVMPerformanceLogger } from './logger.ts'
@@ -170,6 +170,8 @@ export class TVM implements TVMInterface {
   protected _block?: Block
   /** Number of active public execution entry points on this shared TVM instance. */
   protected _activeExecutions = 0
+  /** {@link TVMRunCallOpts.contractHashFields} of the active public call */
+  protected _contractHashFields = false
 
   public readonly common: Common
   public readonly events: EventEmitter<TVMEvent>
@@ -802,6 +804,18 @@ export class TVM implements TVMInterface {
       result = { ...result, ...OOGResult(message.gasLimit) }
     }
 
+    // java-tron checks the deployment's hash fields where it saves the code:
+    // after any outcome except REVERT, provided the code deposit is affordable.
+    // A failed constructor leaves no code and no Energy, so it reaches the check.
+    if (
+      message.depth === 0 &&
+      this._contractHashFields &&
+      totalGas <= message.gasLimit &&
+      result.exceptionError?.error !== TVMError.errorMessages.REVERT
+    ) {
+      checkOutOfTime(this.common, '4.8.2.2', 'CPU timeout for contract hash fields')
+    }
+
     // get the fresh gas limit for the rest of the ops
     gasLimit = message.gasLimit - result.executionGasUsed
     if (
@@ -999,6 +1013,7 @@ export class TVM implements TVMInterface {
     const messageDepth = opts.message?.depth ?? opts.depth ?? 0
     this._acquireExecutionLock()
     this.journal.clearStorageWrites()
+    this._contractHashFields = opts.contractHashFields === true
     try {
       return await this._runCall(opts, true, messageDepth)
     } catch (error) {
@@ -1022,6 +1037,7 @@ export class TVM implements TVMInterface {
       }
       throw error
     } finally {
+      this._contractHashFields = false
       this.journal.clearStorageWrites()
       this._activeExecutions--
     }

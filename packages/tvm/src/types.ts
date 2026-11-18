@@ -121,6 +121,13 @@ export interface TVMRunCodeOpts extends TVMRunOpts {
  */
 export interface TVMRunCallOpts extends TVMRunOpts {
   /**
+   * The top-level deployment's `new_contract` carries a non-empty `code_hash`
+   * or `trx_hash`. From java-tron 4.8.2.2 such a deployment fails as a whole
+   * (OUT_OF_TIME) once its code would be saved, unless it reverted or cannot
+   * pay for the code. Ignored for calls and nested creates.
+   */
+  contractHashFields?: boolean
+  /**
    * If the code location is a precompile.
    */
   isCompiled?: boolean
