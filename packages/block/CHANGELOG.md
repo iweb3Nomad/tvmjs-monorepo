@@ -8,7 +8,7 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/)
 
 ## Unreleased
 
-- Prepare dependency update `1.2.1`, pinning `@tvmjs/mpt@1.0.3` so block trie operations use the corrected deletion, proof and checkpoint behavior. Publish after mpt and before the updated blockchain, VM and client packages.
+- Prepare dependency update `1.2.1`, pinning `@tvmjs/common@1.3.0` and `@tvmjs/mpt@1.0.3` so block trie operations use the corrected deletion, proof and checkpoint behavior. Publish after common and mpt, and before the updated blockchain, VM and client packages.
 
 ### Breaking Changes
 

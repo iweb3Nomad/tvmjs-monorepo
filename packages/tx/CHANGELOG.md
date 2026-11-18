@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/)
 
 ## Unreleased
 
+- Prepare `1.2.1`, pinning `@tvmjs/common@1.3.0`. No transaction behavior changes.
+
 ### Breaking Changes
 
 - Remove EIP-3860 initcode validation and word metering, `TxOptions.allowUnlimitedInitCodeSize` and `paramsTx[3860]`. Reject the removed option regardless of its value; retain ordinary data fees, creation overhead, signing and serialization.

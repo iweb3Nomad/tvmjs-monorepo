@@ -109,11 +109,13 @@ The current release preparation covers these packages in dependency order:
 
 | Package | Prepared version |
 | --- | --- |
+| `@tvmjs/common` | `1.3.0` |
+| `@tvmjs/tx` | `1.2.1` |
 | `@tvmjs/binarytree` | `1.2.1` |
 | `@tvmjs/mpt` | `1.0.3` |
 | `@tvmjs/block` | `1.2.1` |
 | `@tvmjs/statemanager` | `1.3.0` |
-| `@tvmjs/tvm` | `1.2.1` |
+| `@tvmjs/tvm` | `1.3.0` |
 | `@tvmjs/blockchain` | `1.3.0` |
 | `@tvmjs/vm` | `1.2.1` |
 | `@tvmjs/client` | `1.1.0` |
@@ -121,8 +123,8 @@ The current release preparation covers these packages in dependency order:
 The client package end-to-end check runs this version check before packing. It
 installs tarballs outside the workspace and verifies every resolved internal
 version, so local workspace links cannot hide stale dependency pins. Updates to
-`common` and `testdata` in this preparation only synchronize their development
-dependency on `block`; their source, runtime dependencies and versions are unchanged.
+`testdata` in this preparation only synchronize its development dependency on
+`block`; its source, runtime dependencies and version are unchanged.
 
 See [DEVELOPER.md](./DEVELOPER.md) for a full guide covering workspace structure, linting, testing, and documentation generation.
 

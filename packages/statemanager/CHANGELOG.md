@@ -12,8 +12,8 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/)
 
 - Add `MerkleStateManager.adoptState()` to transfer an execution copy's account root and complete token registry into the receiving namespace without scanning accounts. Failed persistence leaves the receiver's prior state intact.
 - Keep automatic token-registry persistence disabled for temporary shallow copies; use `shallowCopy(true, { persistTokenRegistry: true })` for a persistent branch. Exact state snapshots retain holderless token history independently of the account root.
-- Publish this version before `@tvmjs/tvm@1.2.1`, `@tvmjs/vm@1.2.1` and `@tvmjs/client@1.1.0`, which pin this state manager version.
-- Pin `@tvmjs/mpt@1.0.3` and `@tvmjs/binarytree@1.2.1` so installed state managers receive the proof, pruning and checkpoint fixes used in workspace validation. Publish those dependencies first.
+- Publish this version before `@tvmjs/tvm@1.3.0`, `@tvmjs/vm@1.2.1` and `@tvmjs/client@1.1.0`, which pin this state manager version.
+- Pin `@tvmjs/common@1.3.0`, `@tvmjs/mpt@1.0.3` and `@tvmjs/binarytree@1.2.1` so installed state managers receive the proof, pruning and checkpoint fixes used in workspace validation. Publish those dependencies first.
 
 ### Features
 
