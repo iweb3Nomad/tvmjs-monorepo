@@ -29,6 +29,7 @@ let failures = 0
 
 interface PackageManifest {
   name: string
+  version: string
   dependencies?: Record<string, string>
 }
 
@@ -47,7 +48,7 @@ const run = (command: string, args: string[], cwd: string): { code: number; out:
 const manifest = (path: string): PackageManifest =>
   JSON.parse(readFileSync(join(path, 'package.json'), 'utf8')) as PackageManifest
 
-/** Internal dependency packages in build order, followed by the client itself. */
+/** Internal runtime dependencies plus blockchain, followed by the client itself. */
 const packageOrder = (): string[] => {
   const packagePaths = new Map<string, string>()
   for (const entry of readdirSync(join(root, 'packages'), { withFileTypes: true })) {
@@ -77,6 +78,7 @@ const packageOrder = (): string[] => {
     visited.add(current.name)
     ordered.push(path)
   }
+  visit(packagePaths.get('@tvmjs/blockchain')!)
   visit(pkg)
   return ordered
 }
@@ -100,8 +102,22 @@ const reachable = async (url: string): Promise<Response | undefined> => {
   return undefined
 }
 
+// Check version coverage before packing local sources: tarball installs alone
+// would otherwise hide changed packages still using an already released version.
+let note = step('release versions cover the branch')
+const versionCheck = run(
+  'node',
+  ['--import', 'tsx', join(root, 'scripts/check-release-versions.ts'), process.argv[2] ?? 'master'],
+  root,
+)
+if (versionCheck.code !== 0) {
+  fail('release versions', versionCheck.out)
+  process.exit(1)
+}
+note('source changes, dependency pins and lockfile')
+
 // ---- clean, build and pack, the way publishing does ----
-let note = step('clean build + pack')
+note = step('clean build + pack')
 const packagePaths = packageOrder()
 const tarballs: string[] = []
 let tarball = ''
@@ -160,6 +176,37 @@ if (added.code !== 0) {
 }
 note(install)
 
+note = step('installed dependency versions match')
+const expectedVersions = new Map(
+  packagePaths.map((path) => {
+    const { name, version } = manifest(path)
+    return [name, version]
+  }),
+)
+const resolvedTree = run('npm', ['ls', '--all', '--json', ...expectedVersions.keys()], install)
+if (resolvedTree.code !== 0) {
+  fail('dependency versions', resolvedTree.out.slice(-1000))
+} else {
+  interface DependencyNode {
+    version?: string
+    dependencies?: Record<string, DependencyNode>
+  }
+  const verifyVersions = (dependencies: DependencyNode['dependencies']) => {
+    for (const [name, dependency] of Object.entries(dependencies ?? {})) {
+      const expected = expectedVersions.get(name)
+      if (expected !== undefined && dependency.version !== expected) {
+        fail(
+          'dependency versions',
+          `${name}: installed ${dependency.version}, expected ${expected}`,
+        )
+      }
+      verifyVersions(dependency.dependencies)
+    }
+  }
+  verifyVersions((JSON.parse(resolvedTree.out) as DependencyNode).dependencies)
+}
+note(`${expectedVersions.size} packed package versions, including transitive copies`)
+
 // ---- both builds against the surface the package promises ----
 note = step('require() and import() carry the whole surface')
 const exposed = (label: string, args: string[]): string[] => {
@@ -200,10 +247,26 @@ note = step('import() serves a chain over HTTP')
 writeFileSync(
   join(install, 'esm.mjs'),
   `import { TronNode, TronProvider, startHttpServer } from '@tvmjs/client'
+import { MerkleStateManager } from '@tvmjs/statemanager'
+import { TronWeb } from 'tronweb'
 const lines = []
 const node = await TronNode.create({ runtime: { logger: { log: (line) => lines.push(line) } } })
 if (lines.length !== 1 || !lines[0].endsWith('Produced block number=1 txs=0')) throw new Error('Missing initial block log')
-const started = await startHttpServer(new TronProvider(node), { port: 0 })
+if (typeof MerkleStateManager.prototype.adoptState !== 'function') throw new Error('Installed statemanager lacks adoptState')
+const provider = new TronProvider(node)
+const { privateKeys } = await node.admin.accounts()
+const owner = TronWeb.address.fromPrivateKey(privateKeys[0])
+await node.tre.unlockedAccounts([owner])
+const tx = await provider.request({ method: 'wallet/deploycontract', params: {
+  owner_address: owner, name: 'PackagedDeploy', bytecode: '600180600b6000396000f300',
+  fee_limit: 100_000_000, consume_user_resource_percent: 100, origin_energy_limit: 1_000_000,
+} })
+if ('Error' in tx) throw new Error(tx.Error)
+const sent = await provider.request({ method: 'wallet/broadcasttransaction', params: tx })
+if (!sent.result) throw new Error('Packaged deployment rejected')
+const info = await provider.request({ method: 'wallet/gettransactioninfobyid', params: { value: tx.txID } })
+if (info.receipt?.result !== 'SUCCESS') throw new Error('Packaged deployment failed')
+const started = await startHttpServer(provider, { port: 0 })
 const block = await (await fetch(\`\${started.url}/wallet/getnowblock\`)).json()
 console.log(block.block_header.raw_data.number)
 started.server.close()
@@ -221,7 +284,7 @@ note(`head block ${esm.out.trim()}`)
 note = step('type declarations resolve and hold')
 const compiles = `import { TronNode, TronProvider } from '@tvmjs/client'
 import type { AdminApi, ClientConfig, DebugApi, NodeAccounts, NodeBlock, TreApi } from '@tvmjs/client'
-const config: ClientConfig = { runtime: { logger: { log: (line: string) => {} } } }
+const config: ClientConfig = { runtime: { maxTraceBytes: 64 * 1024, logger: { log: (line: string) => {} } } }
 export const node = TronNode.create(config)
 export const defaultNode = TronNode.create()
 export async function query() {

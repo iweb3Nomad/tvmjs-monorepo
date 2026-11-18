@@ -10,6 +10,9 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/)
 
 ## Unreleased
 
+- Prepare `1.2.1`, pinning `@tvmjs/binarytree@1.2.1` and `@tvmjs/statemanager@1.3.0` so the execution stack uses the same proof, token-registry and copy behavior as the client.
+- Preserve earlier memory snapshots across later writes and retain trace information when dynamic opcode charging fails.
+
 - Fix SSTORE overcharging after a slot has been written to zero in the same transaction. Track storage presence through successful child calls and nested rollback, and reset it at public execution boundaries, matching java-tron's storage row cache.
 - Add 71 externally measured java-tron reference vectors with the upstream commit, configuration and provenance hashes. Replay them in TVMJS Node/Browser tests across three TRON networks and both StateManagers without Java or Gradle dependencies.
 

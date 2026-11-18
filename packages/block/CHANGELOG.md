@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/)
 
 ## Unreleased
 
+- Prepare dependency update `1.2.1`, pinning `@tvmjs/mpt@1.0.3` so block trie operations use the corrected deletion, proof and checkpoint behavior. Publish after mpt and before the updated blockchain, VM and client packages.
+
 ### Breaking Changes
 
 - Remove London activation-block fee/gas-limit special cases and the protected `_validateDAOExtraData()` hook. Preserve ordinary base-fee arithmetic, header defaults and gas-limit validation; PoW/Clique public tools remain available with explicit metadata.

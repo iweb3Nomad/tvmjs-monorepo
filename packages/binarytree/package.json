@@ -1,6 +1,6 @@
 {
   "name": "@tvmjs/binarytree",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "Implementation of binary trees as used in the TRON Virtual Machine (TVM).",
   "keywords": ["binary", "tree", "trie", "ethereum", "tron", "tvm"],
   "homepage": "https://github.com/tronweb3/tvmjs-monorepo/tree/master/packages/binarytree#readme",

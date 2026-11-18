@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/)
 
 ## Unreleased
 
+- Prepare `1.2.1`, pinning `@tvmjs/block@1.2.1`, `@tvmjs/mpt@1.0.3`, `@tvmjs/statemanager@1.3.0` and `@tvmjs/tvm@1.2.1`. Publish after those dependencies and before `@tvmjs/client@1.1.0`.
+- Copy supplied bloom bitvectors instead of retaining caller-owned mutable storage.
+
 - Add an experimental java-tron RPC Client PoC that loads blocks, transactions, accounts,
   balances, code and storage for local read-only TVM execution, compares the result with
   `triggerconstantcontract`, and reports snapshot consistency and Energy differences.
