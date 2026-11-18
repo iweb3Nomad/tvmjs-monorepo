@@ -41,9 +41,15 @@ const fail = (name: string, why: string): void => {
   failures += 1
   console.log(`\n  ✗ ${name}\n    ${why}`)
 }
-const run = (command: string, args: string[], cwd: string): { code: number; out: string } => {
+/** `stdout` is for parsing; `out` adds stderr (npm notices, warnings) for failure messages. */
+const run = (
+  command: string,
+  args: string[],
+  cwd: string,
+): { code: number; stdout: string; out: string } => {
   const done = spawnSync(command, args, { cwd, encoding: 'utf8' })
-  return { code: done.status ?? 1, out: `${done.stdout ?? ''}${done.stderr ?? ''}` }
+  const stdout = done.stdout ?? ''
+  return { code: done.status ?? 1, stdout, out: `${stdout}${done.stderr ?? ''}` }
 }
 const manifest = (path: string): PackageManifest =>
   JSON.parse(readFileSync(join(path, 'package.json'), 'utf8')) as PackageManifest
@@ -134,7 +140,7 @@ for (const packagePath of packagePaths) {
     process.exit(1)
   }
   const packed = run('npm', ['pack', '--pack-destination', workspace, '--silent'], packagePath)
-  const packedName = packed.out.trim().split('\n').pop() ?? ''
+  const packedName = packed.stdout.trim().split('\n').pop() ?? ''
   if (packed.code !== 0 || packedName === '') {
     fail(`pack ${packageName}`, packed.out.slice(-600))
     process.exit(1)
@@ -151,7 +157,7 @@ note(`${tarball} + ${tarballs.length - 1} workspace dependencies`)
 
 // ---- what the tarball carries ----
 note = step('tarball holds the built entry points')
-const listed = run('tar', ['tzf', join(workspace, tarball)], workspace).out
+const listed = run('tar', ['tzf', join(workspace, tarball)], workspace).stdout
 for (const entry of [
   'package/dist/cjs/index.js',
   'package/dist/cjs/index.d.ts',
@@ -203,7 +209,7 @@ if (resolvedTree.code !== 0) {
       verifyVersions(dependency.dependencies)
     }
   }
-  verifyVersions((JSON.parse(resolvedTree.out) as DependencyNode).dependencies)
+  verifyVersions((JSON.parse(resolvedTree.stdout) as DependencyNode).dependencies)
 }
 note(`${expectedVersions.size} packed package versions, including transitive copies`)
 
@@ -215,7 +221,7 @@ const exposed = (label: string, args: string[]): string[] => {
     fail(label, printed.out.slice(-400))
     return PUBLIC_SURFACE
   }
-  return JSON.parse(printed.out.trim()) as string[]
+  return JSON.parse(printed.stdout.trim()) as string[]
 }
 const surfaces: [string, string[]][] = [
   [
@@ -273,12 +279,12 @@ started.server.close()
 `,
 )
 const esm = run('node', ['esm.mjs'], install)
-const head = Number(esm.out.trim())
+const head = Number(esm.stdout.trim())
 if (esm.code !== 0) fail('import', esm.out.slice(-400))
 else if (!Number.isSafeInteger(head) || head < 1) {
-  fail('import', `head number ${JSON.stringify(esm.out.trim())}`)
+  fail('import', `head number ${JSON.stringify(esm.stdout.trim())}`)
 }
-note(`head block ${esm.out.trim()}`)
+note(`head block ${esm.stdout.trim()}`)
 
 // ---- the declarations a TypeScript caller compiles against ----
 note = step('type declarations resolve and hold')

@@ -7,6 +7,7 @@
 import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { isDeepStrictEqual } from 'node:util'
 
 interface Manifest {
@@ -19,11 +20,17 @@ interface Manifest {
   peerDependencies?: Record<string, string>
 }
 
-const root = resolve(import.meta.dirname, '..')
+const root = fileURLToPath(new URL('..', import.meta.url))
 const git = (...args: string[]): string =>
   execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: 'pipe' }).trim()
 const baseline = process.argv[2] ?? 'master'
-const baselineCommit = git('rev-parse', '--verify', '--end-of-options', `${baseline}^{commit}`)
+let baselineCommit: string
+try {
+  baselineCommit = git('rev-parse', '--verify', '--quiet', '--end-of-options', `${baseline}^{commit}`)
+} catch {
+  console.error(`Baseline "${baseline}" is not a valid Git commit reference.`)
+  process.exit(1)
+}
 const readJSON = (path: string) => JSON.parse(readFileSync(resolve(root, path), 'utf8'))
 const lock = readJSON('package-lock.json') as { packages: Record<string, Manifest> }
 const packages = readdirSync(resolve(root, 'packages'), { withFileTypes: true })
