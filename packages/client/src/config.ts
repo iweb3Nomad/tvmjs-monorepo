@@ -1,5 +1,5 @@
 import { paramsBlock } from '@tvmjs/block'
-import { TronMainnet } from '@tvmjs/common'
+import { Common, DEFAULT_FORK_VERSION, TronMainnet } from '@tvmjs/common'
 import { paramsTVM } from '@tvmjs/tvm'
 import { paramsVM } from '@tvmjs/vm'
 import { TronWeb } from 'tronweb'
@@ -19,7 +19,7 @@ import { requestKeyed } from './lookup.ts'
 export type { ParamsDict }
 
 /** Execution rules passed to Common when the chain is initialized. */
-export type CommonOptions = Pick<BaseOpts, 'eips' | 'activatedProposals' | 'params'>
+export type CommonOptions = Pick<BaseOpts, 'eips' | 'activatedProposals' | 'params' | 'forkVersion'>
 
 export interface AccountConfig {
   /** 32-byte private key as unprefixed hex */
@@ -389,10 +389,25 @@ function commonConfig(value: unknown = {}): Required<CommonOptions> {
     eips: [7939],
     activatedProposals: [65, 96],
     params: {},
+    forkVersion: DEFAULT_FORK_VERSION,
   }
   for (const [key, entry] of Object.entries(value)) {
     if (key === 'params') {
       common.params = commonParams(entry)
+      continue
+    }
+    if (key === 'forkVersion') {
+      if (entry === undefined) continue
+      try {
+        common.forkVersion = new Common({
+          chain: TronMainnet,
+          forkVersion: entry as string,
+        }).forkVersion()
+      } catch {
+        throw new TypeError(
+          'runtime.common.forkVersion must be a dotted java-tron version such as "4.8.2.3"',
+        )
+      }
       continue
     }
     if (key !== 'eips' && key !== 'activatedProposals') {
@@ -436,7 +451,8 @@ export interface NodeRuntimeOverrides {
   /** Output for formatted logs, including the first produced block. Omitted: quiet. */
   logger?: Logger
   /**
-   * Defaults: EIP [7939], proposals [65, 96]. Supplied lists replace defaults;
+   * Defaults: EIP [7939], proposals [65, 96], java-tron fork version 4.8.2.3
+   * (fork-gated rules of that release and earlier apply). Supplied lists replace defaults;
    * params overrides individual fields within each library's parameter groups.
    * Unknown groups or names are rejected. Overrides in known inactive groups
    * are retained but take effect only when their rule is active.

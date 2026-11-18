@@ -522,6 +522,8 @@ function adaptCreateSmart(ctx: AdaptContext): AdaptResult {
       tokenId: value.token_id !== undefined ? BigInt(value.token_id as string) : undefined,
       tokenValue:
         value.call_token_value !== undefined ? BigInt(value.call_token_value as string) : undefined,
+      contractHashFields:
+        String(newContract.code_hash ?? '') !== '' || String(newContract.trx_hash ?? '') !== '',
     },
     deployMeta: {
       consumeUserResourcePercent: percent,

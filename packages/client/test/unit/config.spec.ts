@@ -97,6 +97,7 @@ describe('startup configuration validation', () => {
       eips: [7939],
       activatedProposals: [96],
       params: {},
+      forkVersion: '4.8.2.3',
     })
     const snapshot = node.runtime.common
     snapshot.eips.length = 0
@@ -147,6 +148,7 @@ describe('startup configuration validation', () => {
       eips: [7939],
       activatedProposals: [65, 96],
       params: {},
+      forkVersion: '4.8.2.3',
     })
     for (const node of [stock, empty, omitted, undefinedCommon]) {
       assert.deepEqual(node.config, stock.config)
@@ -160,11 +162,35 @@ describe('startup configuration validation', () => {
     }
   })
 
+  it('passes the java-tron fork version to execution and rejects malformed values', async () => {
+    const node = await TronNode.create({ runtime: { common: { forkVersion: '4.8.2' } } })
+    assert.strictEqual(node.runtime.common.forkVersion, '4.8.2')
+    const core = nodeCore(node)
+    for (const configured of [core.common, core.vm.common]) {
+      assert.isTrue(configured.isForkVersionPassed('4.8.2'))
+      assert.isFalse(configured.isForkVersionPassed('4.8.2.2'))
+    }
+    for (const forkVersion of ['latest', '4.8.', 4.8]) {
+      await rejects(
+        TronNode.create({ runtime: { common: { forkVersion: forkVersion as string } } }),
+        {
+          name: 'TypeError',
+          message: /runtime\.common\.forkVersion/,
+        },
+      )
+    }
+  })
+
   it('replaces default selections with supplied lists and isolates nodes', async () => {
     const node = await TronNode.create({
       runtime: { common: { eips: [], activatedProposals: [] } },
     })
-    assert.deepEqual(node.runtime.common, { eips: [], activatedProposals: [], params: {} })
+    assert.deepEqual(node.runtime.common, {
+      eips: [],
+      activatedProposals: [],
+      params: {},
+      forkVersion: '4.8.2.3',
+    })
     assert.isFalse(nodeCore(node).common.isActivatedEIP(7939))
     assert.isFalse(nodeCore(node).common.isActivatedEIP(7951))
     assert.isFalse(nodeCore(node).common.isActivatedProposal(96))

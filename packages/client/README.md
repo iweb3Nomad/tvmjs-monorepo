@@ -163,7 +163,7 @@ In a program, add optional `runtime` settings alongside the initial-state proper
 | Property | Purpose |
 | --- | --- |
 | `runtime.logger` | Receives formatted node logs, including initialization and block production. Use `console` to print them to the terminal. |
-| `runtime.common` | Configures supported options from `@tvmjs/common`. |
+| `runtime.common` | Configures supported options from `@tvmjs/common`: `eips`, `activatedProposals`, `params` and `forkVersion` (java-tron fork version for fork-gated rules, default `4.8.2.3`). |
 | `runtime.maxTraceBytes` | Safe integer allocation budget per debug trace in bytes. Minimum 64 KiB; default 32 MiB. Smaller settings are rejected at startup; RPC options cannot override it. |
 
 ## Implemented functionality

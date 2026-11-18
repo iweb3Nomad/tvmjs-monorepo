@@ -3,7 +3,7 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import { createBlock, paramsBlock } from '@tvmjs/block'
 import { Common, Hardfork, TronMainnet, createCustomCommon } from '@tvmjs/common'
 import { MerkleStateManager } from '@tvmjs/statemanager'
-import { paramsTVM } from '@tvmjs/tvm'
+import { TVMError, paramsTVM } from '@tvmjs/tvm'
 import {
   Account,
   EthereumJSErrorWithoutCode,
@@ -196,6 +196,12 @@ export interface WriteParams extends CallParams {
    * holds — the transfer actuator never enters the VM.
    */
   plainTransfer?: boolean
+  /**
+   * The deploy request carries a non-empty `code_hash` or `trx_hash`. From
+   * java-tron 4.8.2.2 a successful deploy then fails as a whole when its code
+   * would be saved.
+   */
+  contractHashFields?: boolean
 }
 
 /** one internal message frame (depth > 0) captured during execution */
@@ -410,6 +416,7 @@ function copyRuntime(runtime: NodeRuntimeOptions): NodeRuntimeOptions {
     common: {
       eips: [...runtime.common.eips],
       activatedProposals: [...runtime.common.activatedProposals],
+      forkVersion: runtime.common.forkVersion,
       params: Object.fromEntries(
         Object.entries(runtime.common.params).map(([group, params]) => [group, { ...params }]),
       ),
@@ -1192,6 +1199,27 @@ export class NodeCore {
     let createdAddress: Address | undefined
     try {
       ;({ execResult, createdAddress } = await executeTransaction(trial, execution))
+      if (
+        deploying &&
+        execResult.exceptionError === undefined &&
+        params.contractHashFields === true &&
+        this.common.isForkVersionPassed('4.8.2.2')
+      ) {
+        // java-tron's OutOfTimeException at code saving: the deploy fails and
+        // spends its whole energy limit; the copy holding it is dropped.
+        execResult = {
+          returnValue: new Uint8Array(0),
+          executionGasUsed: gasLimit,
+          exceptionError: new TVMError(
+            TVMError.errorMessages.OUT_OF_TIME,
+            'CPU timeout for contract hash fields',
+          ),
+          logs: [],
+          selfdestruct: new Map(),
+          createdAddresses: new Set(),
+          gasRefund: 0n,
+        }
+      }
       if (deploying && execResult.exceptionError === undefined) {
         await this.stateManager.adoptState(trial.stateManager as MerkleStateManager)
       }
