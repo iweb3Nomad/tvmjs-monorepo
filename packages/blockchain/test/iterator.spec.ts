@@ -2,6 +2,7 @@ import { createBlock } from '@tvmjs/block'
 import { bytesToHex, equalsBytes } from '@tvmjs/util'
 import { assert, describe, expect, it } from 'vitest'
 
+import { setBlockchainAsyncLocalStorageForTesting } from '../src/blockchain.ts'
 import { createBlockchain } from '../src/index.ts'
 
 import { createTestDB, generateBlockchain, generateConsecutiveBlock } from './util.ts'
@@ -9,6 +10,39 @@ import { createTestDB, generateBlockchain, generateConsecutiveBlock } from './ut
 import type { Block } from '@tvmjs/block'
 
 describe('blockchain test', () => {
+  it.each([false, true])(
+    'supports context writes without ALS, released callback lock=%s',
+    async (release) => {
+      setBlockchainAsyncLocalStorageForTesting(true)
+      try {
+        const { blockchain, blocks } = await generateBlockchain(3)
+        // Exercise the debug path as well, which reads the canonical head before reset.
+        blockchain['DEBUG'] = true
+        const third = generateConsecutiveBlock(blocks[2])
+        const fourth = generateConsecutiveBlock(third)
+        const fifth = generateConsecutiveBlock(fourth)
+        const count = await blockchain.iterator(
+          'context-writes',
+          async (_block, _reorg, context) => {
+            assert.isDefined(context)
+            await context!.putBlock(third)
+            await context!.putBlocks([fourth])
+            await context!.putHeader(fifth.header)
+            await context!.setIteratorHead('other', blocks[1].hash())
+            await context!.resetCanonicalHead(2n)
+          },
+          1,
+          release,
+        )
+        assert.strictEqual(count, 1)
+        assert.strictEqual((await blockchain.getCanonicalHeadHeader()).number, 2n)
+        assert.deepEqual((await blockchain.getIteratorHead('other')).hash(), blocks[1].hash())
+      } finally {
+        setBlockchainAsyncLocalStorageForTesting(false)
+      }
+    },
+  )
+
   it('should iterate through 24 blocks without reorg', async () => {
     const { blockchain, blocks, error } = await generateBlockchain(25)
     assert.strictEqual(error, null, 'no error')
@@ -194,9 +228,10 @@ describe('blockchain test', () => {
     assert.strictEqual(error, null, 'no error')
 
     let deleted = false
-    await blockchain.iterator('test-del', async (block: Block) => {
+    await blockchain.iterator('test-del', async (block: Block, _reorg, context) => {
       if (block.header.number === 5n) {
-        await blockchain.delBlock(block.hash())
+        // Use context.delBlock (or pass context to delBlock) to delete block safely in callback
+        await context?.delBlock(block.hash())
         deleted = true
       }
     })
@@ -244,5 +279,142 @@ describe('blockchain test', () => {
 
     await externalTask
     assert.isTrue(externalWriteFinished, 'external write completes after iterator releases lock')
+  })
+
+  it('enforces mutex for nested writes when releaseLockOnCallback=true without bypassing lock', async () => {
+    const { blockchain, error } = await generateBlockchain(5)
+    assert.strictEqual(error, null, 'no error')
+
+    let concurrentWriteCount = 0
+    let maxConcurrent = 0
+
+    const lock = (blockchain as any)._lock
+    const origAcquire = lock.acquire.bind(lock)
+    lock.acquire = async () => {
+      concurrentWriteCount++
+      if (concurrentWriteCount > maxConcurrent) maxConcurrent = concurrentWriteCount
+      return await origAcquire()
+    }
+    const origRelease = lock.release.bind(lock)
+    lock.release = () => {
+      concurrentWriteCount--
+      return origRelease()
+    }
+
+    let nestedWriteExecuted = false
+
+    await blockchain.iterator(
+      'test-release-lock',
+      async (block: Block) => {
+        if (block.header.number === 2n) {
+          // Calling delBlock inside callback with releaseLockOnCallback=true
+          // must acquire lock properly and not bypass it as a false reentrancy
+          await blockchain.delBlock(block.hash())
+          nestedWriteExecuted = true
+        }
+      },
+      undefined,
+      true, // releaseLockOnCallback = true
+    )
+
+    assert.isTrue(nestedWriteExecuted, 'nested write in callback executed')
+    assert.isTrue(maxConcurrent <= 1, 'mutex must never be acquired concurrently')
+  })
+
+  it('allows delBlock in iterator callback without deadlocking in simulated non-ALS environment', async () => {
+    const { blockchain, blocks, error } = await generateBlockchain(6)
+    assert.strictEqual(error, null, 'no error')
+
+    // Simulate non-ALS / browser environment
+    setBlockchainAsyncLocalStorageForTesting(true)
+    let deleted = false
+
+    try {
+      await blockchain.iterator('test-browser-del', async (block: Block, _reorg, context) => {
+        if (block.header.number === 5n) {
+          await blockchain.delBlock(block.hash(), context)
+          deleted = true
+        }
+      })
+    } finally {
+      setBlockchainAsyncLocalStorageForTesting(false)
+    }
+
+    assert.isTrue(
+      deleted,
+      'should execute delBlock without deadlocking in simulated browser environment',
+    )
+    const head = await blockchain.getIteratorHead('test-browser-del')
+    assert.strictEqual(head.header.number, 4n, 'iterator head must not advance to deleted block 5')
+    assert.deepEqual(head.hash(), blocks[4].hash(), 'iterator head must match block 4')
+  })
+
+  it('enforces instance-level mutex against concurrent external writes in non-ALS environment', async () => {
+    const { blockchain, error } = await generateBlockchain(6)
+    assert.strictEqual(error, null, 'no error')
+
+    setBlockchainAsyncLocalStorageForTesting(true)
+    let inCallback = false
+    let externalWriteStarted = false
+    let externalWriteFinished = false
+
+    const externalTask = (async () => {
+      while (!inCallback) {
+        await new Promise((r) => setTimeout(r, 5))
+      }
+      externalWriteStarted = true
+      // External write on the same chain without lockContext must be blocked by mutex
+      await blockchain.resetCanonicalHead(1n)
+      externalWriteFinished = true
+    })()
+
+    try {
+      await blockchain.iterator('test-non-als-mutex', async (block: Block) => {
+        if (block.header.number === 2n) {
+          inCallback = true
+          await new Promise((r) => setTimeout(r, 40))
+          assert.isTrue(externalWriteStarted, 'external write should have been initiated')
+          assert.isFalse(
+            externalWriteFinished,
+            'external write must be blocked by the lock while iterator is running in non-ALS mode',
+          )
+        }
+      })
+      await externalTask
+      assert.isTrue(externalWriteFinished, 'external write completes after iterator releases lock')
+    } finally {
+      setBlockchainAsyncLocalStorageForTesting(false)
+    }
+  })
+
+  it('enforces instance-level mutex when chain A is paused in iterator and chain B calls A.delBlock', async () => {
+    const { blockchain: chainA } = await generateBlockchain(6)
+    const { blockchain: chainB } = await generateBlockchain(6)
+
+    let aFinished = false
+    let bDelBlockFinished = false
+
+    const promiseA = chainA.iterator('chainA-iter', async () => {
+      // Chain A holds its lock and pauses
+      await new Promise((r) => setTimeout(r, 40))
+      aFinished = true
+    })
+
+    const promiseB = (async () => {
+      await new Promise((r) => setTimeout(r, 10)) // Wait for chain A to acquire its lock
+      await chainB.iterator('chainB-iter', async () => {
+        // Chain B calls A.delBlock(): must NOT bypass chain A's lock
+        const headA = await chainA.getCanonicalHeadBlock()
+        await chainA.delBlock(headA.hash())
+        bDelBlockFinished = true
+        assert.isTrue(
+          aFinished,
+          'A must have finished releasing its lock before B.delBlock on A executes',
+        )
+      })
+    })()
+
+    await Promise.all([promiseA, promiseB])
+    assert.isTrue(bDelBlockFinished, 'B call to A.delBlock should execute after A finishes')
   })
 })

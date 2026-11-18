@@ -1,9 +1,19 @@
 import { cliqueEpochTransitionSigners, createBlock, createSealedCliqueBlock } from '@tvmjs/block'
 import { ConsensusAlgorithm } from '@tvmjs/common'
+import { RLP } from '@tvmjs/rlp'
 import type { Address } from '@tvmjs/util'
-import { concatBytes, createAddressFromString, createZeroAddress } from '@tvmjs/util'
+import {
+  KeyEncoding,
+  ValueEncoding,
+  bigIntToBytes,
+  bytesToHex,
+  concatBytes,
+  createAddressFromString,
+  createZeroAddress,
+} from '@tvmjs/util'
 import { assert, describe, expect, it } from 'vitest'
 
+import { Blockchain } from '../src/blockchain.ts'
 import { CLIQUE_NONCE_AUTH, CLIQUE_NONCE_DROP, CliqueConsensus } from '../src/consensus/clique.ts'
 import { createBlockchain } from '../src/index.ts'
 
@@ -19,7 +29,7 @@ import {
 
 import type { Block } from '@tvmjs/block'
 import type { CliqueConfig, Common } from '@tvmjs/common'
-import type { Blockchain, ConsensusDict } from '../src/index.ts'
+import type { ConsensusDict } from '../src/index.ts'
 import { cliqueCommon } from './util.ts'
 
 const COMMON = cliqueCommon()
@@ -151,6 +161,382 @@ const reload = async (blockchain: Blockchain) =>
   })
 
 describe('Clique: Initialization', () => {
+  it.each([false, true])(
+    'allows public setup before heads are loaded, genesis loaded=%s',
+    async (hasGenesis) => {
+      const { blockchain: initialized } = await initWithSigners([SIGNER_A, SIGNER_B, SIGNER_C])
+      const blockchain = new Blockchain({ common: cliqueCommon() })
+      if (hasGenesis) blockchain['_genesisBlock'] = initialized.genesisBlock
+      const consensus = new CliqueConsensus()
+      blockchain['_getHeader'] = async () => {
+        throw new Error('head lookup before heads are loaded')
+      }
+      let writes = 0
+      blockchain.db.batch = async () => {
+        writes++
+        throw new Error('headless setup must not persist state')
+      }
+      await consensus.setup({ blockchain })
+      assert.strictEqual(consensus.blockchain, blockchain)
+      assert.deepEqual(consensus._cliqueLatestVotes, [])
+      assert.strictEqual(consensus._cliqueSnapshots.size, hasGenesis ? 1 : 0)
+      assert.strictEqual(writes, 0)
+    },
+  )
+
+  it('propagates database read failures even when no head is loaded', async () => {
+    const blockchain = new Blockchain()
+    blockchain.db.get = async () => {
+      throw new Error('consensus read failed')
+    }
+    const consensus = new CliqueConsensus()
+    await expect(consensus.setup({ blockchain })).rejects.toThrow('consensus read failed')
+    assert.isUndefined(consensus.blockchain)
+    assert.strictEqual(consensus._cliqueSnapshots.size, 0)
+  })
+
+  it('commits startup replay and migration in one batch and rolls back a failed startup', async () => {
+    const { blockchain, blocks } = await initWithSigners([SIGNER_A, SIGNER_B, SIGNER_C])
+    await addNextBlock(blockchain, blocks, SIGNER_B, [SIGNER_D, true])
+    await addNextBlock(blockchain, blocks, SIGNER_C, [SIGNER_D, true])
+    const db = blockchain.db
+    for (const block of blocks.slice(1)) await db.del(`CliqueSnapshot:${bytesToHex(block.hash())}`)
+    const before = new Map((db as any)._database)
+    const batch = db.batch.bind(db)
+    let attempts = 0
+    let fail = true
+    db.batch = async (ops) => {
+      attempts++
+      for (const key of ['CliqueSigners', 'CliqueVotes', 'CliqueBlockSignersSnapshot']) {
+        assert.isTrue(ops.some((op) => op.type === 'put' && op.key === key))
+      }
+      assert.strictEqual(
+        ops.filter((op) => op.type === 'put' && String(op.key).startsWith('CliqueSnapshot:'))
+          .length,
+        2,
+      )
+      if (fail) throw new Error('startup batch failed')
+      return batch(ops)
+    }
+    const consensus = new CliqueConsensus()
+    try {
+      await expect(consensus.setup({ blockchain })).rejects.toThrow('startup batch failed')
+      assert.strictEqual(attempts, 1)
+      assert.deepEqual((db as any)._database, before)
+      assert.deepEqual(consensus._cliqueLatestSignerStates, [])
+      assert.deepEqual(consensus._cliqueLatestVotes, [])
+      assert.strictEqual(consensus._cliqueSnapshots.size, 0)
+      assert.strictEqual(consensus['_persistedSnapshots'].size, 0)
+      assert.isUndefined(consensus['_pendingDBOps'])
+      assert.isUndefined(consensus.blockchain)
+      fail = false
+      await consensus.setup({ blockchain })
+      assert.strictEqual(attempts, 2)
+      assert.isTrue(consensus.cliqueActiveSigners(3n).some((s) => s.equals(SIGNER_D.address)))
+      assert.isDefined(await db.get(`CliqueSnapshot:${bytesToHex(blocks[2].hash())}`))
+    } finally {
+      db.batch = batch
+    }
+  })
+
+  it('reads and writes consensus records using the same explicit database encodings', async () => {
+    const { blockchain, blocks } = await initWithSigners([SIGNER_A, SIGNER_B, SIGNER_C])
+    await addNextBlock(blockchain, blocks, SIGNER_B, [SIGNER_D, true])
+    const db = blockchain.db
+    const get = db.get.bind(db)
+    const batch = db.batch.bind(db)
+    db.get = async (key, opts) => {
+      if (typeof key === 'string' && key.startsWith('Clique')) {
+        assert.strictEqual(opts?.keyEncoding, KeyEncoding.String)
+        assert.strictEqual(opts?.valueEncoding, ValueEncoding.Bytes)
+      }
+      return get(key, opts)
+    }
+    db.batch = async (ops) => {
+      for (const op of ops) {
+        if (typeof op.key === 'string' && op.key.startsWith('Clique')) {
+          assert.strictEqual(op.opts?.keyEncoding, KeyEncoding.String)
+          assert.strictEqual(op.opts?.valueEncoding, ValueEncoding.Bytes)
+        }
+      }
+      return batch(ops)
+    }
+    try {
+      const cold = await reload(blockchain)
+      const consensus = cold.consensus as CliqueConsensus
+      assert.strictEqual(consensus._cliqueLatestVotes.length, 1)
+      assert.strictEqual(
+        consensus._cliqueSnapshots.get(bytesToHex(blocks[1].hash()))!.votes.length,
+        1,
+      )
+      await addNextBlock(cold, blocks, SIGNER_C, [SIGNER_D, true])
+      assert.isTrue(consensus.cliqueActiveSigners(3n).some((s) => s.equals(SIGNER_D.address)))
+    } finally {
+      db.get = get
+      db.batch = batch
+    }
+  })
+
+  it.each(['reset', 'delete'])(
+    'restores votes, authorized signers and recent signers on canonical %s, including after restart',
+    async (operation) => {
+      const { blockchain, blocks } = await initWithSigners([SIGNER_A, SIGNER_B, SIGNER_C])
+      await addNextBlock(blockchain, blocks, SIGNER_B, [SIGNER_D, true])
+      await addNextBlock(blockchain, blocks, SIGNER_C, [SIGNER_D, true])
+      const consensus = blockchain.consensus as CliqueConsensus
+      assert.isTrue(consensus.cliqueActiveSigners(3n).some((s) => s.equals(SIGNER_D.address)))
+      const firstSnapshot = consensus._cliqueSnapshots.get(bytesToHex(blocks[1].hash()))!
+      const db = blockchain.db
+      const batch = db.batch.bind(db)
+      let rewinds = 0
+      db.batch = async (ops) => {
+        if (ops.some((op) => op.key === 'CliqueVotes')) {
+          assert.isTrue(ops.some((op) => op.key === 'LastHeader'))
+          assert.isTrue(
+            ops.some(
+              (op) =>
+                op.type === 'del' && op.key === `CliqueSnapshot:${bytesToHex(blocks[2].hash())}`,
+            ),
+          )
+          rewinds++
+        }
+        return batch(ops)
+      }
+      try {
+        if (operation === 'reset') await blockchain.resetCanonicalHead(1n)
+        else await blockchain.delBlock(blocks[2].hash())
+        assert.strictEqual(rewinds, 1)
+      } finally {
+        db.batch = batch
+      }
+      assert.deepEqual(consensus._cliqueLatestVotes, firstSnapshot.votes)
+      assert.deepEqual(consensus._cliqueLatestBlockSigners, firstSnapshot.blockSigners)
+      assert.deepEqual(consensus.cliqueActiveSigners(2n), firstSnapshot.signers)
+      assert.isFalse(consensus._cliqueSnapshots.has(bytesToHex(blocks[2].hash())))
+      assert.isUndefined(await db.get(`CliqueSnapshot:${bytesToHex(blocks[2].hash())}`))
+      const cold = await reload(blockchain)
+      assert.deepEqual((cold.consensus as CliqueConsensus)._cliqueLatestVotes, firstSnapshot.votes)
+      const alternative = getBlock(cold, blocks[1], SIGNER_A, [SIGNER_D, true])
+      await cold.putBlock(alternative)
+      assert.isTrue(
+        (cold.consensus as CliqueConsensus)
+          .cliqueActiveSigners(3n)
+          .some((s) => s.equals(SIGNER_D.address)),
+      )
+    },
+  )
+
+  it.each(['reset', 'delete'])(
+    'rolls back consensus and heads when the canonical %s batch fails',
+    async (operation) => {
+      const { blockchain, blocks } = await initWithSigners([SIGNER_A, SIGNER_B, SIGNER_C])
+      await addNextBlock(blockchain, blocks, SIGNER_B, [SIGNER_D, true])
+      await addNextBlock(blockchain, blocks, SIGNER_C, [SIGNER_D, true])
+      const consensus = blockchain.consensus as CliqueConsensus
+      const votes = consensus._cliqueLatestVotes.slice()
+      const signers = consensus.cliqueActiveSigners(3n).slice()
+      const snapshots = new Map(consensus._cliqueSnapshots)
+      let deletedEvents = 0
+      blockchain.events.on('deletedCanonicalBlocks', () => deletedEvents++)
+      const db = blockchain.db
+      const batch = db.batch.bind(db)
+      db.batch = async () => {
+        throw new Error('rewind batch failed')
+      }
+      const rewind = () =>
+        operation === 'reset'
+          ? blockchain.resetCanonicalHead(1n)
+          : blockchain.delBlock(blocks[2].hash())
+      try {
+        await expect(rewind()).rejects.toThrow('rewind batch failed')
+      } finally {
+        db.batch = batch
+      }
+      assert.deepEqual((await blockchain.getCanonicalHeadHeader()).hash(), blocks[2].hash())
+      assert.deepEqual(consensus._cliqueLatestVotes, votes)
+      assert.deepEqual(consensus.cliqueActiveSigners(3n), signers)
+      assert.deepEqual(consensus._cliqueSnapshots, snapshots)
+      assert.strictEqual(deletedEvents, 0)
+      assert.strictEqual(blockchain['_deletedBlocks'].length, 0)
+      assert.deepEqual(
+        (await (await reload(blockchain)).getCanonicalHeadHeader()).hash(),
+        blocks[2].hash(),
+      )
+      await rewind()
+      assert.strictEqual((await blockchain.getCanonicalHeadHeader()).number, 1n)
+      assert.strictEqual(deletedEvents, 1)
+    },
+  )
+
+  it.each([false, true])(
+    'discards partial snapshot reconstruction and pending writes on failure, staged=%s',
+    async (staged) => {
+      const { blockchain, blocks } = await initWithSigners([SIGNER_A, SIGNER_B, SIGNER_C])
+      await addNextBlock(blockchain, blocks, SIGNER_B, [SIGNER_D, true])
+      await addNextBlock(blockchain, blocks, SIGNER_C, [SIGNER_D, true])
+      const consensus = blockchain.consensus as CliqueConsensus
+      consensus._cliqueSnapshots.delete(bytesToHex(blocks[1].hash()))
+      consensus._cliqueSnapshots.delete(bytesToHex(blocks[2].hash()))
+      const snapshots = new Map(consensus._cliqueSnapshots)
+      const persisted = new Map(consensus['_persistedSnapshots'])
+      const votes = consensus._cliqueLatestVotes.slice()
+      const signers = consensus._cliqueLatestSignerStates.slice()
+      const recent = consensus._cliqueLatestBlockSigners.slice()
+      const pending = staged ? new Map() : undefined
+      consensus['_pendingDBOps'] = pending
+      const db = blockchain.db
+      const batch = db.batch.bind(db)
+      let writes = 0
+      db.batch = async (ops) => {
+        writes++
+        return batch(ops)
+      }
+      const update = consensus['cliqueUpdateLatestBlockSigners'].bind(consensus)
+      consensus['cliqueUpdateLatestBlockSigners'] = async (header) => {
+        if (header?.number === 2n) throw new Error('replay interrupted')
+        return update(header)
+      }
+      try {
+        assert.isUndefined(await consensus['_reconstructSnapshot'](blocks[2].header))
+        assert.deepEqual(consensus._cliqueSnapshots, snapshots)
+        assert.deepEqual(consensus['_persistedSnapshots'], persisted)
+        assert.deepEqual(consensus._cliqueLatestVotes, votes)
+        assert.deepEqual(consensus._cliqueLatestSignerStates, signers)
+        assert.deepEqual(consensus._cliqueLatestBlockSigners, recent)
+        assert.strictEqual(consensus['_pendingDBOps'], pending)
+        assert.strictEqual(pending?.size ?? 0, 0)
+        assert.strictEqual(writes, 0)
+        consensus['cliqueUpdateLatestBlockSigners'] = update
+        const reconstructed = await consensus['_reconstructSnapshot'](blocks[2].header)
+        assert.isDefined(reconstructed)
+        assert.isTrue(reconstructed!.signers.some((s) => s.equals(SIGNER_D.address)))
+        assert.strictEqual(writes, staged ? 0 : 1)
+        if (staged) assert.isAbove(pending!.size, 0)
+      } finally {
+        consensus['cliqueUpdateLatestBlockSigners'] = update
+        consensus['_pendingDBOps'] = undefined
+        db.batch = batch
+      }
+    },
+  )
+
+  it('does not reload or write consensus outside the block batch during head-based hardfork checks', async () => {
+    const { blockchain, blocks } = await initWithSigners([SIGNER_A, SIGNER_B, SIGNER_C])
+    blockchain['_hardforkByHeadBlockNumber'] = true
+    const db = blockchain.db
+    const get = db.get.bind(db)
+    const batch = db.batch.bind(db)
+    let snapshotReads = 0
+    let blockBatches = 0
+    db.get = async (key, ...args) => {
+      if (typeof key === 'string' && key.startsWith('CliqueSnapshot')) snapshotReads++
+      return get(key, ...args)
+    }
+    db.batch = async (ops) => {
+      if (ops.some((op) => typeof op.key === 'string' && op.key.startsWith('Clique'))) {
+        assert.isTrue(
+          ops.some((op) => op.key === 'LastHeader'),
+          'consensus must share the block batch',
+        )
+        blockBatches++
+      }
+      return batch(ops)
+    }
+    try {
+      await addNextBlock(blockchain, blocks, SIGNER_B)
+      await addNextBlock(blockchain, blocks, SIGNER_C)
+      await addNextBlock(blockchain, blocks, SIGNER_A)
+      assert.strictEqual(snapshotReads, 0)
+      assert.strictEqual(blockBatches, 3)
+    } finally {
+      db.get = get
+      db.batch = batch
+    }
+  })
+
+  it.each([false, true])(
+    'commits blocks and changed snapshots atomically, hardforkByHead=%s',
+    async (hardforkByHead) => {
+      const { blockchain, blocks } = await initWithSigners([SIGNER_A, SIGNER_B, SIGNER_C])
+      blockchain['_hardforkByHeadBlockNumber'] = hardforkByHead
+      const consensus = blockchain.consensus as CliqueConsensus
+      const first = getBlock(blockchain, blocks[0], SIGNER_B, [SIGNER_D, true])
+      const db = blockchain.db
+      const batch = db.batch.bind(db)
+      let fail = true
+      let snapshotWrites = 0
+      db.batch = async (ops) => {
+        const snapshots = ops.filter(
+          (op) =>
+            op.type === 'put' && typeof op.key === 'string' && op.key.startsWith('CliqueSnapshot:'),
+        )
+        if (snapshots.length > 0) {
+          assert.isTrue(ops.some((op) => op.key === 'LastHeader'))
+          assert.isTrue(ops.some((op) => op.key === 'CliqueVotes'))
+          assert.strictEqual(snapshots.length, 1)
+          snapshotWrites++
+          if (fail) throw new Error('atomic Clique batch failed')
+        }
+        return batch(ops)
+      }
+      await expect(blockchain.putBlock(first)).rejects.toThrow('atomic Clique batch failed')
+      assert.strictEqual((await blockchain.getCanonicalHeadHeader()).number, 0n)
+      assert.strictEqual(consensus._cliqueLatestVotes.length, 0)
+      assert.isFalse(consensus._cliqueSnapshots.has(bytesToHex(first.hash())))
+      assert.isUndefined(await db.get(`CliqueSnapshot:${bytesToHex(first.hash())}`))
+      const beforeRetry = await reload(blockchain)
+      assert.strictEqual((await beforeRetry.getCanonicalHeadHeader()).number, 0n)
+      fail = false
+      await blockchain.putBlock(first)
+      assert.strictEqual(consensus._cliqueLatestVotes.length, 1)
+      assert.strictEqual(snapshotWrites, 2)
+      const cold = await reload(blockchain)
+      assert.strictEqual((cold.consensus as CliqueConsensus)._cliqueLatestVotes.length, 1)
+      const second = getBlock(cold, first, SIGNER_C, [SIGNER_D, true])
+      await cold.putBlock(second)
+      assert.isTrue(
+        (cold.consensus as CliqueConsensus)
+          .cliqueActiveSigners(3n)
+          .some((s) => s.equals(SIGNER_D.address)),
+      )
+      assert.isUndefined(await db.get('CliqueSnapshots'))
+      db.batch = batch
+    },
+  )
+
+  it('replays a committed head when old consensus writes were lost, and migrates legacy snapshots', async () => {
+    const { blockchain, blocks } = await initWithSigners([SIGNER_A, SIGNER_B, SIGNER_C])
+    const genesisSnapshot = (blockchain.consensus as CliqueConsensus)._cliqueSnapshots.get(
+      bytesToHex(blocks[0].hash()),
+    )!
+    const first = getBlock(blockchain, blocks[0], SIGNER_B, [SIGNER_D, true])
+    await blockchain.putBlock(first)
+    // Reproduce an old database where the block exists but consensus writes did not finish.
+    await blockchain.db.del(`CliqueSnapshot:${bytesToHex(first.hash())}`)
+    await blockchain.db.put('CliqueVotes', RLP.encode([]))
+    await blockchain.db.put('CliqueBlockSignersSnapshot', RLP.encode([]))
+    await blockchain.db.put(
+      'CliqueSnapshots',
+      RLP.encode([
+        [
+          bigIntToBytes(genesisSnapshot.blockNumber),
+          genesisSnapshot.blockHash,
+          genesisSnapshot.signers.map((s) => s.toBytes()),
+          [],
+          [],
+        ],
+      ]),
+    )
+    const cold = await reload(blockchain)
+    const consensus = cold.consensus as CliqueConsensus
+    assert.strictEqual(consensus._cliqueLatestVotes.length, 1)
+    assert.strictEqual(consensus._cliqueSnapshots.get(bytesToHex(first.hash()))!.votes.length, 1)
+    assert.isUndefined(await cold.db.get('CliqueSnapshots'))
+    const second = getBlock(cold, first, SIGNER_C, [SIGNER_D, true])
+    await cold.putBlock(second)
+    assert.isTrue(consensus.cliqueActiveSigners(3n).some((s) => s.equals(SIGNER_D.address)))
+  })
+
   it('should initialize a clique blockchain', async () => {
     const common = cliqueCommon()
     const consensusDict: ConsensusDict = {}
@@ -1092,6 +1478,69 @@ describe('Clique: Vote withdrawal', () => {
     assert.isTrue(
       activeSigners.some((s) => s.equals(SIGNER_D.address)),
       'D must be authorized because prior vote by B was restored upon reorg',
+    )
+  })
+
+  it('Clique Voting: Vote uncast followed by restart and reorg restores prior valid vote', async () => {
+    // 3 signers: A, B, C. Limit is 2.
+    const { blocks, blockchain: initialBlockchain } = await initWithSigners([
+      SIGNER_A,
+      SIGNER_B,
+      SIGNER_C,
+    ])
+    let blockchain = initialBlockchain
+    const genesis = blocks[0]
+
+    // Block 1 (B): votes AUTH D
+    const b1 = getBlock(blockchain, genesis, SIGNER_B, [SIGNER_D, true])
+    await blockchain.putBlock(b1)
+    blocks.push(b1)
+
+    // Block 2 (C): normal block
+    const b2 = getBlock(blockchain, b1, SIGNER_C)
+    await blockchain.putBlock(b2)
+    blocks.push(b2)
+
+    // Block 3 (B on old branch): votes DROP D (withdraws/uncasts AUTH D)
+    const old3 = getBlock(blockchain, b2, SIGNER_B, [SIGNER_D, false])
+    await blockchain.putBlock(old3)
+
+    let consensus = blockchain.consensus as CliqueConsensus
+    assert.isFalse(
+      consensus._cliqueLatestVotes.some(
+        (v) => v[1][0].equals(SIGNER_B.address) && v[1][1].equals(SIGNER_D.address),
+      ),
+      'B vote on D was withdrawn at block 3',
+    )
+
+    // Simulate restart/reload of blockchain from DB
+    blockchain = await reload(blockchain)
+    consensus = blockchain.consensus as CliqueConsensus
+
+    // New branch from b2: Block 3 (A): in-turn block (diff=2) with no vote -> reorgs out old3
+    const new3 = getBlock(blockchain, b2, SIGNER_A)
+    await blockchain.putBlock(new3)
+    assert.strictEqual(new3.header.difficulty, 2n)
+    assert.deepEqual((await blockchain.getCanonicalHeadBlock()).hash(), new3.hash())
+
+    // B's AUTH D vote from block 1 must be restored upon reorg to common ancestor b2 even after restart!
+    const restoredVoteFromB = consensus._cliqueLatestVotes.some(
+      (v) => v[1][0].equals(SIGNER_B.address) && v[1][1].equals(SIGNER_D.address),
+    )
+    assert.isTrue(
+      restoredVoteFromB,
+      'B vote AUTH D from block 1 must be restored after restart and reorg',
+    )
+
+    // Block 4 on new branch (C): votes AUTH D
+    const new4 = getBlock(blockchain, new3, SIGNER_C, [SIGNER_D, true])
+    await blockchain.putBlock(new4)
+
+    // Since B's vote was restored (1) and C voted AUTH D (1), D reaches limit 2 and is authorized!
+    const activeSigners = consensus.cliqueActiveSigners(5n)
+    assert.isTrue(
+      activeSigners.some((s) => s.equals(SIGNER_D.address)),
+      'D must be authorized because prior vote by B was restored upon reorg after restart',
     )
   })
 })

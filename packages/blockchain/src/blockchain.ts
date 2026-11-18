@@ -40,30 +40,42 @@ import type {
   BlockchainOptions,
   Consensus,
   ConsensusDict,
+  IteratorContext,
   OnBlock,
 } from './types.ts'
 
-let asyncLocalStorageInstance: any
-let asyncLocalStorageLoaded = false
+let asyncLocalStoragePromise: Promise<any> | undefined
+let asyncLocalStorageDisabledForTesting = false
+
+export function setBlockchainAsyncLocalStorageForTesting(disabled: boolean) {
+  asyncLocalStorageDisabledForTesting = disabled
+  if (disabled) {
+    asyncLocalStoragePromise = Promise.resolve(undefined)
+  } else {
+    asyncLocalStoragePromise = undefined
+  }
+}
 
 async function getBlockchainAsyncLocalStorage(): Promise<any> {
-  if (asyncLocalStorageLoaded) return asyncLocalStorageInstance
-  asyncLocalStorageLoaded = true
-  if ((globalThis as any).AsyncLocalStorage) {
-    asyncLocalStorageInstance = new (globalThis as any).AsyncLocalStorage()
-    return asyncLocalStorageInstance
-  }
-  try {
-    if (typeof process !== 'undefined' && process.versions?.node) {
-      const hooks = await import(/* @vite-ignore */ 'node:async_hooks')
-      if (hooks?.AsyncLocalStorage) {
-        asyncLocalStorageInstance = new hooks.AsyncLocalStorage()
-      }
+  if (asyncLocalStorageDisabledForTesting) return undefined
+  if (asyncLocalStoragePromise !== undefined) return asyncLocalStoragePromise
+  asyncLocalStoragePromise = (async () => {
+    if ((globalThis as any).AsyncLocalStorage) {
+      return new (globalThis as any).AsyncLocalStorage()
     }
-  } catch {
-    // Ignored in browsers or non-Node environments
-  }
-  return asyncLocalStorageInstance
+    try {
+      if (typeof process !== 'undefined' && process.versions?.node) {
+        const hooks = await import(/* webpackIgnore: true */ /* @vite-ignore */ 'node:async_hooks')
+        if (hooks?.AsyncLocalStorage) {
+          return new hooks.AsyncLocalStorage()
+        }
+      }
+    } catch {
+      // Ignored in browsers or non-Node environments
+    }
+    return undefined
+  })()
+  return asyncLocalStoragePromise
 }
 
 /**
@@ -218,6 +230,19 @@ export class Blockchain implements BlockchainInterface {
 
   private _currentLockContext: symbol | undefined
   private _lockDepth: number = 0
+  private _initializedConsensus = new WeakSet<Consensus>()
+
+  /** Initializes each configured consensus instance once for this chain. */
+  private async _initializeConsensus(
+    lockContext?: unknown,
+    initializeGenesis = true,
+  ): Promise<void> {
+    const consensus = this.consensus
+    if (consensus === undefined || this._initializedConsensus.has(consensus)) return
+    await consensus.setup({ blockchain: this, lockContext })
+    if (initializeGenesis) await consensus.genesisInit(this.genesisBlock)
+    this._initializedConsensus.add(consensus)
+  }
 
   /**
    * Run a function after acquiring a lock. It is implied that we have already
@@ -227,11 +252,15 @@ export class Blockchain implements BlockchainInterface {
    * @param action - function to run after acquiring a lock
    * @hidden
    */
-  private async runWithLock<T>(action: () => Promise<T>): Promise<T> {
+  private async runWithLock<T>(action: () => Promise<T>, lockContext?: unknown): Promise<T> {
     const als = await getBlockchainAsyncLocalStorage()
+    const contextToken = (lockContext as any)?.lock ?? lockContext
     if (als) {
       const currentContext = als.getStore()
-      if (currentContext !== undefined && this._currentLockContext === currentContext) {
+      if (
+        (currentContext !== undefined && this._currentLockContext === currentContext) ||
+        (contextToken !== undefined && contextToken === this._currentLockContext)
+      ) {
         this._lockDepth++
         try {
           return await action()
@@ -245,7 +274,7 @@ export class Blockchain implements BlockchainInterface {
       this._lockDepth = 1
       try {
         return await als.run(contextId, async () => {
-          return await action()
+          return action()
         })
       } finally {
         this._lockDepth = 0
@@ -253,10 +282,25 @@ export class Blockchain implements BlockchainInterface {
         this._lock.release()
       }
     } else {
+      // In environments without ALS, only an explicit lockContext matching this._currentLockContext
+      // grants reentrancy. External calls without lockContext are strictly serialized through the mutex.
+      if (contextToken !== undefined && contextToken === this._currentLockContext) {
+        this._lockDepth++
+        try {
+          return await action()
+        } finally {
+          this._lockDepth--
+        }
+      }
       await this._lock.acquire()
+      const contextId = Symbol('blockchain-lock')
+      this._currentLockContext = contextId
+      this._lockDepth = 1
       try {
         return await action()
       } finally {
+        this._lockDepth = 0
+        this._currentLockContext = undefined
         this._lock.release()
       }
     }
@@ -302,12 +346,12 @@ export class Blockchain implements BlockchainInterface {
   /**
    * Returns the latest header in the canonical chain.
    */
-  async getCanonicalHeadHeader(): Promise<BlockHeader> {
+  async getCanonicalHeadHeader(lockContext?: unknown): Promise<BlockHeader> {
     return this.runWithLock<BlockHeader>(async () => {
       if (!this._headHeaderHash) throw EthereumJSErrorWithoutCode('No head header set')
       const header = await this._getHeader(this._headHeaderHash)
       return header
-    })
+    }, lockContext)
   }
 
   /**
@@ -329,9 +373,9 @@ export class Blockchain implements BlockchainInterface {
    * chain is rebuilt and any stale heads/hashes are overwritten.
    * @param blocks - The blocks to be added to the blockchain
    */
-  async putBlocks(blocks: Block[]) {
+  async putBlocks(blocks: Block[], lockContext?: unknown) {
     for (let i = 0; i < blocks.length; i++) {
-      await this.putBlock(blocks[i])
+      await this.putBlock(blocks[i], lockContext)
     }
 
     this.DEBUG && this._debug(`put ${blocks.length} blocks`)
@@ -345,8 +389,8 @@ export class Blockchain implements BlockchainInterface {
    * heads/hashes are overwritten.
    * @param block - The block to be added to the blockchain
    */
-  async putBlock(block: Block) {
-    await this._putBlockOrHeader(block)
+  async putBlock(block: Block, lockContext?: unknown) {
+    await this._putBlockOrHeader(block, lockContext)
   }
 
   /**
@@ -358,9 +402,9 @@ export class Blockchain implements BlockchainInterface {
    * chain is rebuilt and any stale heads/hashes are overwritten.
    * @param headers - The headers to be added to the blockchain
    */
-  async putHeaders(headers: Array<any>) {
+  async putHeaders(headers: Array<any>, lockContext?: unknown) {
     for (let i = 0; i < headers.length; i++) {
-      await this.putHeader(headers[i])
+      await this.putHeader(headers[i], lockContext)
     }
 
     this.DEBUG && this._debug(`put ${headers.length} headers`)
@@ -374,8 +418,8 @@ export class Blockchain implements BlockchainInterface {
    * heads/hashes are overwritten.
    * @param header - The header to be added to the blockchain
    */
-  async putHeader(header: BlockHeader) {
-    await this._putBlockOrHeader(header)
+  async putHeader(header: BlockHeader, lockContext?: unknown) {
+    await this._putBlockOrHeader(header, lockContext)
   }
 
   /**
@@ -386,26 +430,48 @@ export class Blockchain implements BlockchainInterface {
    * @param canonicalHead - The number to which chain should be reset to
    */
 
-  async resetCanonicalHead(canonicalHead: bigint) {
+  async resetCanonicalHead(canonicalHead: bigint, lockContext?: unknown) {
     let hash: Uint8Array | undefined
     let canonicalHeadHash: Uint8Array | undefined
     if (this.DEBUG) {
-      canonicalHeadHash = (await this.getCanonicalHeadHeader()).hash()
+      canonicalHeadHash = (await this.getCanonicalHeadHeader(lockContext)).hash()
     }
     await this.runWithLock<void>(async () => {
-      hash = await this.dbManager.numberToHash(canonicalHead)
-      if (hash === undefined) {
-        throw EthereumJSErrorWithoutCode(`no block for ${canonicalHead} found in DB`)
+      const oldHeads = { ...this._heads }
+      const oldHeadHeaderHash = this._headHeaderHash
+      const oldHeadBlockHash = this._headBlockHash
+      const oldDeletedBlocks = this._deletedBlocks.slice()
+      let rollbackConsensus: (() => void) | undefined
+      let header: BlockHeader
+      try {
+        hash = await this.dbManager.numberToHash(canonicalHead)
+        if (hash === undefined) {
+          throw EthereumJSErrorWithoutCode(`no block for ${canonicalHead} found in DB`)
+        }
+        header = await this._getHeader(hash, canonicalHead)
+
+        const dbOps: DBOp[] = []
+        await this._deleteCanonicalChainReferences(canonicalHead + BIGINT_1, hash, dbOps)
+        const ops = dbOps.concat(this._saveHeadOps())
+
+        const prepared = await this.consensus?.prepareCanonicalHead?.(header)
+        rollbackConsensus = prepared?.rollback
+        await this.dbManager.batch(ops, prepared?.dbOps)
+        rollbackConsensus = undefined
+      } catch (error) {
+        rollbackConsensus?.()
+        this._heads = oldHeads
+        this._headHeaderHash = oldHeadHeaderHash
+        this._headBlockHash = oldHeadBlockHash
+        this._deletedBlocks = oldDeletedBlocks
+        throw error
       }
-      const header = await this._getHeader(hash, canonicalHead)
-
-      const dbOps: DBOp[] = []
-      await this._deleteCanonicalChainReferences(canonicalHead + BIGINT_1, hash, dbOps)
-      const ops = dbOps.concat(this._saveHeadOps())
-
-      await this.dbManager.batch(ops)
-      await this.checkAndTransitionHardForkByNumber(canonicalHead, header.timestamp)
-    })
+      await this.checkAndTransitionHardForkByNumber(
+        canonicalHead,
+        header.timestamp,
+        this._currentLockContext,
+      )
+    }, lockContext)
     if (this._deletedBlocks.length > 0) {
       this.events.emit('deletedCanonicalBlocks', this._deletedBlocks)
       for (const block of this._deletedBlocks)
@@ -435,13 +501,14 @@ export class Blockchain implements BlockchainInterface {
    * header using the iterator method.
    * @hidden
    */
-  private async _putBlockOrHeader(item: Block | BlockHeader) {
+  private async _putBlockOrHeader(item: Block | BlockHeader, lockContext?: unknown) {
     await this.runWithLock<void>(async () => {
       // Save the current sane state in case _putBlockOrHeader midway with some
       // dirty changes in head trackers
       const oldHeads = Object.assign({}, this._heads)
       const oldHeadHeaderHash = this._headHeaderHash
       const oldHeadBlockHash = this._headBlockHash
+      let rollbackConsensus: (() => void) | undefined
       try {
         const block =
           item instanceof BlockHeader
@@ -528,12 +595,16 @@ export class Blockchain implements BlockchainInterface {
           commonAncestor = foundCommon.commonAncestor
           ancestorHeaders = foundCommon.ancestorHeaders
 
+          if (this._hardforkByHeadBlockNumber) {
+            await this.checkAndTransitionHardForkByNumber(
+              blockNumber,
+              header.timestamp,
+              this._currentLockContext,
+            )
+          }
           this._headHeaderHash = blockHash
           if (item instanceof Block) {
             this._headBlockHash = blockHash
-          }
-          if (this._hardforkByHeadBlockNumber) {
-            await this.checkAndTransitionHardForkByNumber(blockNumber, header.timestamp)
           }
 
           // delete higher number assignments and overwrite stale canonical chain
@@ -566,19 +637,27 @@ export class Blockchain implements BlockchainInterface {
         }
 
         const ops = dbOps.concat(this._saveHeadOps())
-        await this.dbManager.batch(ops)
-
-        await this.consensus?.newBlock(block, commonAncestor, ancestorHeaders)
+        const prepared = await this.consensus?.prepareNewBlock?.(
+          block,
+          commonAncestor,
+          ancestorHeaders,
+        )
+        rollbackConsensus = prepared?.rollback
+        await this.dbManager.batch(ops, prepared?.dbOps)
+        rollbackConsensus = undefined
+        if (prepared === undefined)
+          await this.consensus?.newBlock(block, commonAncestor, ancestorHeaders)
         this.DEBUG &&
           this._debug(`put block number=${block.header.number} hash=${bytesToHex(blockHash)}`)
       } catch (e) {
+        rollbackConsensus?.()
         // restore head to the previously sane state
         this._heads = oldHeads
         this._headHeaderHash = oldHeadHeaderHash
         this._headBlockHash = oldHeadBlockHash
         throw e
       }
-    })
+    }, lockContext)
     if (this._deletedBlocks.length > 0) {
       this.events.emit('deletedCanonicalBlocks', this._deletedBlocks)
       for (const block of this._deletedBlocks)
@@ -908,11 +987,14 @@ export class Blockchain implements BlockchainInterface {
    * head to the past block (which has been validated in the past by the VM, so
    * we can be sure it is correct).
    * @param blockHash - The hash of the block to be deleted
+   * @param lockContext - Optional lock context token. When calling `delBlock` inside an `iterator`
+   * callback in browser / non-ALS environments, caller must pass `context` or use `context.delBlock()`
+   * to safely re-enter the iterator's mutex lock.
    */
-  async delBlock(blockHash: Uint8Array) {
+  async delBlock(blockHash: Uint8Array, lockContext?: unknown) {
     await this.runWithLock<void>(async () => {
       await this._delBlock(blockHash)
-    })
+    }, lockContext)
   }
 
   /**
@@ -924,6 +1006,9 @@ export class Blockchain implements BlockchainInterface {
     const oldHeads = Object.assign({}, this._heads)
     const oldHeadHeaderHash = this._headHeaderHash
     const oldHeadBlockHash = this._headBlockHash
+    const oldDeletedBlocks = this._deletedBlocks.slice()
+    let rollbackConsensus: (() => void) | undefined
+    let parentHeader: BlockHeader | undefined
 
     try {
       // get header
@@ -937,6 +1022,10 @@ export class Blockchain implements BlockchainInterface {
 
       const inCanonical = canonicalHash !== false && equalsBytes(canonicalHash, blockHash)
 
+      parentHeader = inCanonical
+        ? await this._getHeader(parentHash, blockNumber - BIGINT_1)
+        : undefined
+
       // delete the block, and if block is in the canonical chain, delete all
       // children as well
       await this._delChild(blockHash, blockNumber, inCanonical ? parentHash : null, dbOps)
@@ -947,27 +1036,37 @@ export class Blockchain implements BlockchainInterface {
       }
 
       const ops = inCanonical ? dbOps.concat(this._saveHeadOps()) : dbOps
-      await this.dbManager.batch(ops)
-
-      if (inCanonical && this._hardforkByHeadBlockNumber) {
-        const parentHeader = await this._getHeader(parentHash, blockNumber - BIGINT_1)
-        await this.checkAndTransitionHardForkByNumber(parentHeader.number, parentHeader.timestamp)
-      }
-
-      if (this._deletedBlocks.length > 0) {
-        this.events.emit('deletedCanonicalBlocks', this._deletedBlocks)
-        for (const block of this._deletedBlocks)
-          this.DEBUG &&
-            this._debug(
-              `delete stale canonical block number=${block.header.number} hash=${bytesToHex(block.hash())}`,
-            )
-        this._deletedBlocks = []
-      }
+      const prepared = parentHeader
+        ? await this.consensus?.prepareCanonicalHead?.(parentHeader)
+        : undefined
+      rollbackConsensus = prepared?.rollback
+      await this.dbManager.batch(ops, prepared?.dbOps)
+      rollbackConsensus = undefined
     } catch (e) {
+      rollbackConsensus?.()
       this._heads = oldHeads
       this._headHeaderHash = oldHeadHeaderHash
       this._headBlockHash = oldHeadBlockHash
+      this._deletedBlocks = oldDeletedBlocks
       throw e
+    }
+
+    if (parentHeader && this._hardforkByHeadBlockNumber) {
+      await this.checkAndTransitionHardForkByNumber(
+        parentHeader.number,
+        parentHeader.timestamp,
+        this._currentLockContext,
+      )
+    }
+
+    if (this._deletedBlocks.length > 0) {
+      this.events.emit('deletedCanonicalBlocks', this._deletedBlocks)
+      for (const block of this._deletedBlocks)
+        this.DEBUG &&
+          this._debug(
+            `delete stale canonical block number=${block.header.number} hash=${bytesToHex(block.hash())}`,
+          )
+      this._deletedBlocks = []
     }
   }
 
@@ -1029,7 +1128,10 @@ export class Blockchain implements BlockchainInterface {
    * head can be retrieved using {@link Blockchain.getIteratorHead}.
    *
    * @param name - Name of the state root head
-   * @param onBlock - Function called on each block with params (block, reorg)
+   * @param onBlock - Function called on each block with params `(block: Block, reorg: boolean, context?: IteratorContext)`.
+   * In non-ALS / browser environments, use the corresponding context method
+   * for writes from a held-lock callback. Other methods that acquire the lock
+   * must run with `releaseLockOnCallback=true`.
    * @param maxBlocks - How many blocks to run. By default, run all unprocessed blocks in the canonical chain.
    * @param releaseLockOnCallback - Do not lock the blockchain for running the callback (default: `false`)
    * @returns number of blocks actually iterated
@@ -1070,14 +1172,31 @@ export class Blockchain implements BlockchainInterface {
 
             // While running onBlock with released lock, reorgs can happen via putBlocks
             let reorgWhileOnBlock = false
+            const savedContext = this._currentLockContext
+            const savedDepth = this._lockDepth
             if (releaseLockOnCallback === true) {
+              this._currentLockContext = undefined
+              this._lockDepth = 0
               this._lock.release()
             }
+            const currentLock = this._currentLockContext
+            const iteratorContext: IteratorContext = {
+              lock: currentLock,
+              delBlock: (hash: Uint8Array) => this.delBlock(hash, currentLock),
+              putBlock: (block: Block) => this.putBlock(block, currentLock),
+              putBlocks: (blocks: Block[]) => this.putBlocks(blocks, currentLock),
+              putHeader: (header: BlockHeader) => this.putHeader(header, currentLock),
+              resetCanonicalHead: (head: bigint) => this.resetCanonicalHead(head, currentLock),
+              setIteratorHead: (tag: string, hash: Uint8Array) =>
+                this.setIteratorHead(tag, hash, currentLock),
+            }
             try {
-              await onBlock(nextBlock, reorg)
+              await onBlock(nextBlock, reorg, iteratorContext)
             } finally {
               if (releaseLockOnCallback === true) {
                 await this._lock.acquire()
+                this._currentLockContext = savedContext
+                this._lockDepth = savedDepth
                 // If lock was released check if reorg occurred
                 const nextBlockMayBeReorged = await this.getBlock(nextBlockNumber).catch(
                   (_e) => null,
@@ -1125,11 +1244,11 @@ export class Blockchain implements BlockchainInterface {
    * @param tag - The tag to save the headHash to
    * @param headHash - The head hash to save
    */
-  async setIteratorHead(tag: string, headHash: Uint8Array) {
+  async setIteratorHead(tag: string, headHash: Uint8Array, lockContext?: unknown) {
     await this.runWithLock<void>(async () => {
       this._heads[tag] = headHash
       await this._saveHeads()
-    })
+    }, lockContext)
   }
 
   /* Methods regarding reorg operations */
@@ -1368,6 +1487,7 @@ export class Blockchain implements BlockchainInterface {
   async checkAndTransitionHardForkByNumber(
     number: BigIntLike,
     timestamp?: BigIntLike,
+    lockContext?: unknown,
   ): Promise<void> {
     this.common.setHardforkBy({
       blockNumber: number,
@@ -1375,8 +1495,7 @@ export class Blockchain implements BlockchainInterface {
     })
 
     this._consensusCheck()
-    await this.consensus?.setup({ blockchain: this })
-    await this.consensus?.genesisInit(this.genesisBlock)
+    await this._initializeConsensus(lockContext)
   }
 
   /**

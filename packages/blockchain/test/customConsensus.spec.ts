@@ -64,6 +64,37 @@ async function createTestBlockchain() {
 }
 
 describe('Optional consensus parameter in blockchain constructor', () => {
+  it.each([false, true])(
+    'initializes consensus once, after loading heads, hardforkByHead=%s',
+    async (hardforkByHeadBlockNumber) => {
+      const common = new Common({
+        chain: {
+          ...TronMainnet,
+          consensus: { type: 'custom', algorithm: 'fibonacci' },
+        },
+      })
+      const genesisBlock = createBlock({ header: { gasLimit: 1000000n } }, { common })
+      const calls: string[] = []
+      const consensus: Consensus = new fibonacciConsensus()
+      consensus.setup = async ({ blockchain }) => {
+        calls.push('setup')
+        assert.deepEqual((await blockchain.getCanonicalHeadHeader()).hash(), genesisBlock.hash())
+        assert.deepEqual(blockchain.genesisBlock.hash(), genesisBlock.hash())
+      }
+      consensus.genesisInit = async () => {
+        assert.deepEqual(calls, ['setup'])
+        calls.push('genesis')
+      }
+      await createBlockchain({
+        common,
+        genesisBlock,
+        hardforkByHeadBlockNumber,
+        consensusDict: { fibonacci: consensus },
+      })
+      assert.deepEqual(calls, ['setup', 'genesis'])
+    },
+  )
+
   it('blockchain constructor should work with custom consensus', async () => {
     const { blockchain } = await createTestBlockchain()
     assert.strictEqual(
