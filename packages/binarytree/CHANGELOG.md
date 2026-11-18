@@ -8,6 +8,17 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/)
 
 ## Unreleased
 
+### Release 1.2.1 preparation
+
+- Bind binary proofs to the authenticated tree root, child path and stem metadata; reject proofs whose stems, paths or depth contradict the authenticated traversal.
+- Restore checkpoint baselines and persisted roots when discarding speculative writes, and retain sufficient state to retry or revert failed commits.
+- Publish before `@tvmjs/statemanager@1.3.0` and `@tvmjs/tvm@1.2.1`, which pin this version.
+
+### Known Limitations
+
+- Tree commitments do not encode the node type. A stem node and an internal node can hash to the same value, so `verifyBinaryProof()` can accept a substituted node as proof that an existing key is absent. Proof binding in this release does not remove this ambiguity. Do not rely on non-existence proofs from untrusted provers.
+- A complete fix requires domain-separated node hashes, which changes every non-empty root. It is deferred until the commitment format and migration strategy are settled. TVMJS does not activate EIP-7864 for TRON execution; MPT-based state is unaffected.
+
 ### Bug Fixes
 
 - Retain the final checkpoint and its pending changes until the database batch succeeds. Failed commits remain readable and can be retried or reverted to the previous root.
