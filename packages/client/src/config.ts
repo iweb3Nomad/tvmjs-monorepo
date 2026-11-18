@@ -154,6 +154,8 @@ export interface NodeRuntimeOptions {
   common: Required<CommonOptions>
   /** Constant-call energy budget. Default: 100,000,000 energy. */
   maxEnergyLimitForConstant: bigint
+  /** Estimated trace allocation budget in bytes. Minimum: 64 KiB; default: 32 MiB. */
+  maxTraceBytes: number
   /**
    * First block at which contract origin-energy-limit updates are available.
    * This is a startup hard-fork height, rather than a governance parameter.
@@ -191,7 +193,7 @@ export interface ClientConfig extends InitialConfigInput {
  * Kept in step with package.json by a unit test.
  */
 export const CLIENT_NAME = '@tvmjs/client'
-export const CLIENT_VERSION = '1.0.0'
+export const CLIENT_VERSION = '1.1.0'
 
 export const DEFAULT_ACCOUNT_COUNT = 10
 /** Maximum mnemonic-derived accounts in one configured or generated wallet. */
@@ -442,6 +444,8 @@ export interface NodeRuntimeOverrides {
   common?: CommonOptions
   /** Constant-call energy budget. Default: 100,000,000 energy. */
   maxEnergyLimitForConstant?: IntegerInput
+  /** Safe integer allocation budget per trace. Minimum: 64 KiB; default: 32 MiB. */
+  maxTraceBytes?: number
   /** First block allowing origin-energy-limit updates. Default: 0 (active from startup). */
   energyLimitActivationBlock?: IntegerInput
   /** First block rejecting frozen-supply expiry overflow. Default: 0 (active from startup). */
@@ -477,12 +481,16 @@ function resolveRuntime(overrides: unknown): NodeRuntimeOptions {
     if (
       key !== 'logger' &&
       key !== 'common' &&
+      key !== 'maxTraceBytes' &&
       !Object.prototype.hasOwnProperty.call(defaults, key)
     ) {
       throw new TypeError(`Unknown key "${key}" in runtime`)
     }
   }
   const common = commonConfig(overrides.common)
+  const maxTraceBytes =
+    overrides.maxTraceBytes === undefined ? 32 * 1024 * 1024 : overrides.maxTraceBytes
+  requireInteger(maxTraceBytes as number, 'runtime.maxTraceBytes', 64 * 1024)
   let logger: Logger | undefined
   if (overrides.logger !== undefined) {
     if (!isObject(overrides.logger) || typeof overrides.logger.log !== 'function') {
@@ -500,6 +508,7 @@ function resolveRuntime(overrides: unknown): NodeRuntimeOptions {
       ]),
     ) as typeof defaults),
     common,
+    maxTraceBytes: maxTraceBytes as number,
     ...(logger === undefined ? {} : { logger }),
   }
 }

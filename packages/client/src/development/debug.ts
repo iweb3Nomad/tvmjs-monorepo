@@ -6,8 +6,10 @@ import { decodeAddress, scalarText } from '../dialect/tre/decode.ts'
 import { toTronHex } from '../dialect/tron/address.ts'
 import { parseBytes, parseInteger } from '../input.ts'
 import { InvalidParamsError } from '../provider.ts'
+import { TraceBudget } from './traceBudget.ts'
+import { parseTraceTimeout } from './traceTimeout.ts'
 
-import type { InterpreterStep } from '@tvmjs/tvm'
+import type { InterpreterStep, TVMResult } from '@tvmjs/tvm'
 import type { Address } from '@tvmjs/util'
 import type { VM } from '@tvmjs/vm'
 import type { TronTxRecord } from '../core/blockStore.ts'
@@ -17,8 +19,37 @@ export interface TraceOptions {
   disableStorage?: boolean
   disableMemory?: boolean
   disableStack?: boolean
+  /** Maximum captured steps. Omitted or zero captures all steps. */
   limit?: number
+  /** Positive duration in ms or a string with ms/s/m/h units, at most 24h. */
   timeout?: number | string
+}
+
+type ParsedTraceOptions = Omit<TraceOptions, 'timeout'> & { timeout: number }
+
+/** Validate runtime options for both the RPC boundary and the direct API. */
+export function parseTraceOptions(value: unknown): ParsedTraceOptions {
+  if (value === undefined) value = {}
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    throw new InvalidParamsError('trace options must be an object')
+  }
+  const input = value as Record<string, unknown>
+  const options: Omit<TraceOptions, 'timeout'> = {}
+  for (const key of ['disableStorage', 'disableMemory', 'disableStack'] as const) {
+    if (input[key] !== undefined) {
+      if (typeof input[key] !== 'boolean') {
+        throw new InvalidParamsError(`${key} must be a boolean`)
+      }
+      options[key] = input[key]
+    }
+  }
+  if (input.limit !== undefined) {
+    if (typeof input.limit !== 'number' || !Number.isSafeInteger(input.limit) || input.limit < 0) {
+      throw new InvalidParamsError('limit must be a non-negative safe integer')
+    }
+    options.limit = input.limit
+  }
+  return { ...options, timeout: parseTraceTimeout(input.timeout) }
 }
 
 export interface TransactionTrace {
@@ -169,38 +200,37 @@ function traceGasCost(step: InterpreterStep): number {
 async function traceTransaction(
   vmCopy: VM,
   record: TronTxRecord,
-  options: TraceOptions = {},
+  maxTraceBytes: number,
+  options: ParsedTraceOptions,
 ): Promise<TransactionTrace> {
   const execution = record.execution!
+  const budget = new TraceBudget(maxTraceBytes)
 
   await vmCopy.stateManager.setStateRoot(execution.stateRoot)
 
   const structLogs: StructLog[] = []
-  const maxSteps = options.limit ?? 20000
+  const maxSteps = options.limit || Infinity
   const disableStorage = options.disableStorage ?? false
   const disableMemory = options.disableMemory ?? false
   const disableStack = options.disableStack ?? false
-  const timeoutMs =
-    typeof options.timeout === 'number'
-      ? options.timeout
-      : typeof options.timeout === 'string'
-        ? parseInt(options.timeout, 10)
-        : 5000
-  const deadline = Date.now() + (Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : 5000)
+  const deadline = Date.now() + options.timeout
 
   let touched = new Map<string, Set<string>>()
   const checkpoints: (typeof touched)[] = []
   const currentStorageCache = new Map<string, Record<string, string>>()
 
-  vmCopy.tvm.events?.on('beforeMessage', () => {
+  const beforeMessage = () => {
+    let bytes = 128 + touched.size * 192
+    for (const slots of touched.values()) bytes += slots.size * 192
+    budget.reserve(bytes)
     checkpoints.push(new Map([...touched].map(([address, slots]) => [address, new Set(slots)])))
     currentStorageCache.clear()
-  })
-  vmCopy.tvm.events?.on('afterMessage', (result) => {
+  }
+  const afterMessage = (result: TVMResult) => {
     const previous = checkpoints.pop()!
     if (result.execResult.exceptionError !== undefined) touched = previous
     currentStorageCache.clear()
-  })
+  }
   let captureError: unknown
   let stepCount = 0
 
@@ -208,11 +238,21 @@ async function traceTransaction(
   // Throwing a standard Error immediately aborts the VM interpreter loop at the instruction boundary
   // and triggers clean checkpoint rollback in runCall().
   // This check continues executing on every step even after the structLogs limit is exceeded.
-  vmCopy.tvm.events?.on('step', (_step: InterpreterStep) => {
+  const guardStep = (step: InterpreterStep) => {
+    if (captureError !== undefined) throw captureError
     if (Date.now() > deadline) {
       throw new Error('trace execution timeout')
     }
-  })
+    if (stepCount >= maxSteps) return
+    budget.step(
+      disableMemory ? 0 : step.memory.length,
+      disableStack ? 0 : step.stack.length,
+      disableStorage ? 0 : (touched.get(step.address.toString())?.size ?? 0),
+    )
+    if (!disableStorage && (step.opcode.name === 'SLOAD' || step.opcode.name === 'SSTORE')) {
+      budget.reserve(256)
+    }
+  }
 
   const captureStep = async (step: InterpreterStep): Promise<void> => {
     stepCount++
@@ -239,10 +279,7 @@ async function traceTransaction(
 
     const memory: string[] = []
     if (!disableMemory) {
-      const maxWords = 1024
-      const totalWords = Math.ceil(step.memory.length / 32)
-      const wordsToSlice = Math.min(totalWords, maxWords)
-      for (let i = 0; i < wordsToSlice * 32; i += 32) {
+      for (let i = 0; i < step.memory.length; i += 32) {
         memory.push(bytesToHex(step.memory.subarray(i, i + 32)).slice(2))
       }
     }
@@ -278,29 +315,51 @@ async function traceTransaction(
       }
     }
   }
-  vmCopy.tvm.events?.on('step', (step, resolve) => {
+  const captureListener = (step: InterpreterStep, resolve?: () => void) => {
     // The VM awaits callbacks, not returned promises. Always release the event on failure.
     void captureStep(step)
       .catch((error: unknown) => {
         captureError ??= error
       })
       .finally(resolve)
-  })
-
-  const { execResult } = await executeTransaction(vmCopy, execution)
-  if (captureError !== undefined) throw captureError
-
-  return {
-    failed: execResult.exceptionError !== undefined,
-    gas: gasWord(execResult.executionGasUsed),
-    structLogs,
-    returnValue: bytesToHex(execResult.returnValue).slice(2),
+  }
+  const events = vmCopy.tvm.events
+  // Keep all replay writes speculative, including errors detected after the
+  // final opcode (for example an oversized return value).
+  await vmCopy.stateManager.checkpoint()
+  events?.on('beforeMessage', beforeMessage)
+  events?.on('afterMessage', afterMessage)
+  events?.on('step', guardStep)
+  events?.on('step', captureListener)
+  try {
+    const { execResult } = await executeTransaction(vmCopy, execution)
+    if (captureError !== undefined) throw captureError
+    budget.reserve(execResult.returnValue.length * 4)
+    return {
+      failed: execResult.exceptionError !== undefined,
+      gas: gasWord(execResult.executionGasUsed),
+      structLogs,
+      returnValue: bytesToHex(execResult.returnValue).slice(2),
+    }
+  } catch (error) {
+    structLogs.length = 0
+    throw error
+  } finally {
+    events?.removeListener('beforeMessage', beforeMessage)
+    events?.removeListener('afterMessage', afterMessage)
+    events?.removeListener('step', guardStep)
+    events?.removeListener('step', captureListener)
+    touched.clear()
+    checkpoints.length = 0
+    currentStorageCache.clear()
+    await vmCopy.stateManager.revert()
   }
 }
 
 export function createDebugApi(node: NodeCore): DebugApi {
   return {
     traceTransaction: async (txid, options) => {
+      const parsedOptions = parseTraceOptions(options)
       const id = transactionHash(txid).slice(2)
       const { record, vmCopy } = await node.withWriteLock(async () => {
         const record = node.txs.get(id)
@@ -311,7 +370,7 @@ export function createDebugApi(node: NodeCore): DebugApi {
         const vmCopy = await node.vm.shallowCopy()
         return { record, vmCopy }
       })
-      return traceTransaction(vmCopy, record, options)
+      return traceTransaction(vmCopy, record, node.runtime.maxTraceBytes, parsedOptions)
     },
     storageRangeAt: (ref, txIndex, account, startKey, limit) =>
       node.withWriteLock(async () => {

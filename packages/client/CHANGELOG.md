@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Prepare `1.1.0` with exact dependencies on `@tvmjs/statemanager@1.3.0`, `@tvmjs/tvm@1.2.1` and `@tvmjs/vm@1.2.1`. Publish these dependencies before the client; the registry's existing statemanager `1.2.0` does not provide the `adoptState()` API used to publish successful deployments.
+- Pin `@tvmjs/block@1.2.1`; the updated dependency chain selects `@tvmjs/mpt@1.0.3` and `@tvmjs/binarytree@1.2.1` instead of the previously published implementations.
+- Preserve complete opcode and memory traces by default, subject to a 32 MiB estimated allocation budget. `runtime.maxTraceBytes` must be a safe integer of at least 64 KiB; invalid startup settings are rejected. Exceeding the budget aborts isolated replay and returns `trace size limit exceeded` (`-32000`) without partial data. A positive `limit` explicitly limits captured steps; `0` means unlimited steps within the budget.
+- Validate trace options and normalize duration units/defaults once at the shared API boundary, covering direct, provider and HTTP calls. Invalid options return `-32602`.
+
 - Reject chain parameters outside JavaScript's safe integer range during node creation and CLI configuration loading, preventing silently rounded fees and resource limits.
 - Preserve the previous mining interval and scheduled tick when switching to instant mining fails. Keep earlier committed blocks and queued transactions retryable, and report their IDs through `BlockTimeChangeError` and JSON-RPC error data.
 

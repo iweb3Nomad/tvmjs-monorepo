@@ -563,6 +563,38 @@ describe('startup configuration validation', () => {
     }
   })
 
+  it('validates and isolates the node-owned trace allocation budget', async () => {
+    assert.strictEqual((await TronNode.create()).runtime.maxTraceBytes, 32 * 1024 * 1024)
+    const runtime = { maxTraceBytes: 65536 }
+    const node = await TronNode.create({ runtime })
+    runtime.maxTraceBytes = 1
+    node.runtime.maxTraceBytes = Number.MAX_SAFE_INTEGER
+    assert.strictEqual(node.runtime.maxTraceBytes, 65536)
+    for (const value of [
+      0,
+      1,
+      511,
+      512,
+      65535,
+      -1,
+      1.5,
+      NaN,
+      Infinity,
+      Number.MAX_SAFE_INTEGER + 1,
+      '8192',
+      8192n,
+      null,
+      false,
+      {},
+      [],
+    ]) {
+      await rejects(
+        TronNode.create({ runtime: { maxTraceBytes: value as number } }),
+        /runtime\.maxTraceBytes/,
+      )
+    }
+  })
+
   it('deduplicates configured accounts, with the final balance winning', async () => {
     const config = {
       mnemonic: { phrase, count: 1 },

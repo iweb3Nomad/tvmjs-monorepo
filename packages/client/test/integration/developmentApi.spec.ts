@@ -15,6 +15,63 @@ const SLOT = `0x${'00'.repeat(32)}`
 const CODE = '0x600160005500'
 const extraKey = utils.accounts.generateAccount().privateKey.toLowerCase()
 
+describe('trace resource errors over HTTP', () => {
+  it('returns an explicit error without partial data and cannot raise the node budget through RPC', async () => {
+    const node = await TronNode.create({ runtime: { maxTraceBytes: 65536 } })
+    const provider = new TronProvider(node)
+    const { privateKeys } = await node.admin.accounts()
+    const [owner, receiver] = privateKeys.map(
+      (key) => TronWeb.address.fromPrivateKey(key) as string,
+    )
+    await node.tre.setAccountCode(receiver, '6001630003ffff5300')
+    await node.tre.unlockedAccounts([owner])
+    const built = await provider.request({
+      method: 'wallet/triggersmartcontract',
+      params: {
+        owner_address: owner,
+        contract_address: receiver,
+        data: '00',
+        fee_limit: 100_000_000,
+      },
+    })
+    const tx = built.transaction!
+    assert.isTrue(
+      (await provider.request({ method: 'wallet/broadcasttransaction', params: tx })).result,
+    )
+    const root = await nodeCore(node).stateManager.getStateRoot()
+    const started = await startHttpServer(provider, { port: 0 })
+    try {
+      const response = await fetch(`${started.url}/tre`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'debug_traceTransaction',
+          params: [
+            `0x${tx.txID}`,
+            { limit: 0, timeout: '1m', maxTraceBytes: Number.MAX_SAFE_INTEGER },
+          ],
+        }),
+      })
+      const reply = (await response.json()) as {
+        result?: unknown
+        error: { code: number; message: string }
+      }
+      assert.strictEqual(reply.error.code, -32000)
+      assert.strictEqual(reply.error.message, 'trace size limit exceeded')
+      assert.notProperty(reply, 'result')
+      assert.deepEqual(await nodeCore(node).stateManager.getStateRoot(), root)
+      assert.isFalse((await node.debug.traceTransaction(tx.txID, { disableMemory: true })).failed)
+    } finally {
+      started.server.closeAllConnections()
+      await new Promise<void>((resolve, reject) =>
+        started.server.close((error) => (error ? reject(error) : resolve())),
+      )
+    }
+  })
+})
+
 describe('namespaced development APIs', () => {
   let node: TronNode
   let provider: TronProvider
@@ -669,6 +726,63 @@ describe('namespaced development APIs', () => {
     assert.deepEqual(rpcTrace.structLogs[0].memory, [])
   })
 
+  it('captures more than 20000 steps by default and treats limit zero as unlimited', async () => {
+    const trace = await traceCode(`${'600050'.repeat(10001)}00`)
+    assert.isFalse(trace.failed)
+    assert.lengthOf(trace.structLogs, 20003)
+    assert.strictEqual(trace.structLogs.at(-1)!.op, 'STOP')
+    const txid = (await head()).transactions![0].txID
+    assert.deepEqual(await node.debug.traceTransaction(txid, { limit: 0 }), trace)
+    assert.deepEqual(await rpc('debug_traceTransaction', [`0x${txid}`, { limit: 0 }]), trace)
+    const limited = await node.debug.traceTransaction(txid, { limit: 2 })
+    assert.deepEqual(limited.structLogs, trace.structLogs.slice(0, 2))
+    assert.strictEqual(limited.gas, trace.gas)
+    assert.strictEqual(limited.failed, trace.failed)
+    assert.strictEqual(limited.returnValue, trace.returnValue)
+  }, 30000)
+
+  it('captures memory beyond 1024 words, including writes after the previous cap', async () => {
+    const trace = await traceCode('60aa6180005300')
+    assert.isFalse(trace.failed)
+    const memory = trace.structLogs.at(-1)!.memory
+    assert.lengthOf(memory, 1025)
+    assert.strictEqual(memory[1024], `aa${'0'.repeat(62)}`)
+  })
+
+  it('rejects malformed trace options at direct, provider and HTTP boundaries', async () => {
+    const txid = 'ab'.repeat(32)
+    const cases: [unknown, RegExp][] = [
+      [null, /trace options must be an object/],
+      [[], /trace options must be an object/],
+      ['abc', /trace options must be an object/],
+      [true, /trace options must be an object/],
+      [{ limit: 'abc' }, /limit must be a non-negative safe integer/],
+      [{ limit: -1 }, /limit must be a non-negative safe integer/],
+      [{ limit: 1.5 }, /limit must be a non-negative safe integer/],
+      [{ limit: null }, /limit must be a non-negative safe integer/],
+      [{ disableMemory: 'false' }, /disableMemory must be a boolean/],
+      [{ disableStack: 1 }, /disableStack must be a boolean/],
+      [{ disableStorage: null }, /disableStorage must be a boolean/],
+    ]
+    for (const [options, message] of cases) {
+      await rejects(node.debug.traceTransaction(txid, options as any), message)
+      await rejects(request('debug_traceTransaction', [txid, options]), message)
+      const response = await fetch(`${started.url}/tre`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'debug_traceTransaction',
+          params: [`0x${txid}`, options],
+        }),
+      })
+      const reply = (await response.json()) as { error: { code: number; message: string } }
+      assert.strictEqual(reply.error.code, -32602)
+      assert.match(reply.error.message, message)
+    }
+  })
+
   it('allows concurrent block mining while traceTransaction is executing', async () => {
     await node.tre.setAccountCode(receiver, '60005000')
     await node.tre.unlockedAccounts([owner])
@@ -745,5 +859,45 @@ describe('namespaced development APIs', () => {
 
     // Timeout during nested call should abort with trace execution timeout
     await rejects(node.debug.traceTransaction(tx.txID, { timeout: 10 }), /trace execution timeout/)
+  })
+
+  it('accepts duration strings and returns invalid params for malformed timeouts', async () => {
+    await node.tre.setAccountCode(receiver, '60005000')
+    await node.tre.unlockedAccounts([owner])
+    const built = await provider.request({
+      method: 'wallet/triggersmartcontract',
+      params: {
+        owner_address: owner,
+        contract_address: receiver,
+        data: '00',
+        fee_limit: 10_000_000,
+      },
+    })
+    const tx = built.transaction!
+    await provider.request({ method: 'wallet/broadcasttransaction', params: tx })
+
+    // Exact unit conversions and overflow rejection are covered by traceTimeout.spec.ts.
+    const trace = await node.debug.traceTransaction(tx.txID, { timeout: '5s' })
+    assert.isFalse(trace.failed)
+    assert.isAtLeast(trace.structLogs.length, 1)
+
+    // Invalid timeout string must be rejected
+    await rejects(
+      node.debug.traceTransaction(tx.txID, { timeout: 'invalid' }),
+      /invalid trace timeout/,
+    )
+    const response = await fetch(`${started.url}/tre`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'debug_traceTransaction',
+        params: [`0x${tx.txID}`, { timeout: 'invalid' }],
+      }),
+    })
+    const reply = (await response.json()) as { error: { code: number; message: string } }
+    assert.strictEqual(reply.error.code, -32602)
+    assert.match(reply.error.message, /invalid trace timeout/)
   })
 })

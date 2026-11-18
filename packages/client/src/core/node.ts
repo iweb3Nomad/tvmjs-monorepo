@@ -1178,7 +1178,7 @@ export class NodeCore {
     // A deploy runs on a copy of the live state. `flush()` empties the
     // current checkpoint's diff layer, which is what `revert()` needs to undo
     // it, so a live checkpoint cannot survive a concurrent flush; the copy
-    // shares the underlying store, so adopting its root publishes the deploy
+    // shares the underlying store, so adopting its accounts and registry publishes the deploy
     // and dropping the copy discards it.
     const deploying = params.create === true
     const trial = deploying ? await this.vm.shallowCopy() : this.vm
@@ -1193,7 +1193,7 @@ export class NodeCore {
     try {
       ;({ execResult, createdAddress } = await executeTransaction(trial, execution))
       if (deploying && execResult.exceptionError === undefined) {
-        await this.stateManager.setStateRoot(await trial.stateManager.getStateRoot())
+        await this.stateManager.adoptState(trial.stateManager as MerkleStateManager)
       }
     } finally {
       capture.detach()

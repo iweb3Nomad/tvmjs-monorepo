@@ -4,7 +4,7 @@ import { TronWeb } from 'tronweb'
 
 import { accountsFromMnemonic } from '../../config.ts'
 import { MAX_BLOCK_TIME_SECONDS, MAX_MINE_BLOCKS } from '../../core/validation.ts'
-import { type TraceOptions, isCurrentRef } from '../../development/debug.ts'
+import { isCurrentRef } from '../../development/debug.ts'
 import { developmentApi } from '../../development/index.ts'
 import { INT64_MAX } from '../../intBounds.ts'
 import { InvalidParamsError } from '../../provider.ts'
@@ -23,6 +23,7 @@ import {
 
 import type { AccountConfig } from '../../config.ts'
 import type { NodeCore } from '../../core/node.ts'
+import type { TraceOptions } from '../../development/debug.ts'
 import type { TreApi } from '../../development/tre.ts'
 import type { HandlerParams, Registry } from '../registry.ts'
 import type { AccountRow, RosterWallet } from './accountListing.ts'
@@ -136,11 +137,9 @@ export function registerTreDialect(registry: Registry): void {
   registry.register('debug_traceTransaction', (node, params) => {
     const list = args(params, 1, 2)
     const txid = bytesToHex(decodeHash(list[0]))
-    const options =
-      list.length > 1 && typeof list[1] === 'object' && list[1] !== null
-        ? (list[1] as TraceOptions)
-        : undefined
-    return developmentApi(node).debug.traceTransaction(txid, options)
+    // The shared API validates raw options before looking up or replaying a
+    // transaction. This assertion only bridges the typed facade to wire input.
+    return developmentApi(node).debug.traceTransaction(txid, list[1] as TraceOptions | undefined)
   })
 
   registry.register('debug_storageRangeAt', (node, params) => {

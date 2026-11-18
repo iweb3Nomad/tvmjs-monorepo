@@ -164,6 +164,7 @@ In a program, add optional `runtime` settings alongside the initial-state proper
 | --- | --- |
 | `runtime.logger` | Receives formatted node logs, including initialization and block production. Use `console` to print them to the terminal. |
 | `runtime.common` | Configures supported options from `@tvmjs/common`. |
+| `runtime.maxTraceBytes` | Safe integer allocation budget per debug trace in bytes. Minimum 64 KiB; default 32 MiB. Smaller settings are rejected at startup; RPC options cannot override it. |
 
 ## Implemented functionality
 
@@ -231,10 +232,14 @@ In HTTP JSON-RPC requests, `code`, `slot`, and `value` are `0x`-prefixed hexadec
 
 | Method | Parameters | Result |
 | --- | --- | --- |
-| `debug_traceTransaction` | `[txid]` | Execution status, VM energy usage (`gas`), return value, and opcode trace (`structLogs`). |
+| `debug_traceTransaction` | `[txid, options?]` | Execution status, VM energy usage (`gas`), return value, and opcode trace (`structLogs`). |
 | `debug_storageRangeAt` | `[block, txIndex, address, startKey, limit]` | Current storage entries and a `nextKey` pagination cursor. |
 
 In HTTP JSON-RPC requests, `txid` is a 32-byte hexadecimal string with a `0x` prefix.
+
+Traces include all steps and all memory words by default, subject to the node's allocation budget. `limit` accepts a non-negative safe integer: `0` means unlimited steps, and a positive value captures only the first requested number of steps while execution continues. `failed` describes transaction execution, independently of an explicit capture limit. `disableStorage`, `disableMemory` and `disableStack` accept booleans. `timeout` accepts a positive number in milliseconds or a duration string with `ms`, `s`, `m` or `h` units (default `5s`, maximum `24h`); expiration returns an error. Invalid options return JSON-RPC `-32602`.
+
+Each trace has a default 32 MiB allocation budget, configurable at node startup with `runtime.maxTraceBytes`. Before copying data, the tracer charges conservative estimates for step objects, hex memory and stack words, storage snapshots, nested-frame bookkeeping and the encoded return value. Charges are cumulative and not refunded. Exceeding the budget aborts replay, discards its writes and returns `trace size limit exceeded` (HTTP JSON-RPC `-32000`), without a partial trace. This estimate is not an exact JavaScript heap limit and does not cover VM execution memory or transport serialization. Disabling memory/stack/storage capture or setting a positive step limit reduces trace allocations; neither `limit: 0` nor a longer timeout bypasses the budget.
 
 `debug_storageRangeAt` reads the current chain head; `txIndex` must be `0`.
 
