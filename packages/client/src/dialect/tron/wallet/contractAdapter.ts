@@ -20,6 +20,7 @@ import {
 } from '../permission.ts'
 import { accountIdHolder, hexToUtf8Loose } from './asset.ts'
 import { parseHexField } from './chain.ts'
+import { boundContractName } from './encode.ts'
 import {
   adaptCancelAllUnfreezeV2,
   adaptDelegateResource,
@@ -469,6 +470,7 @@ function adaptCreateSmart(ctx: AdaptContext): AdaptResult {
   const percent = Number(newContract.consume_user_resource_percent ?? 0)
   const originEnergyLimit = Number(newContract.origin_energy_limit ?? 0)
   const contractName = String(newContract.name ?? '')
+  const rawContractName = boundContractName(tx)
   const deployAddress = genDeployAddress(toTronHex(caller), tx.txID)
   return {
     /**
@@ -484,7 +486,10 @@ function adaptCreateSmart(ctx: AdaptContext): AdaptResult {
       ) {
         return 'OwnerAddress is not equals OriginAddress'
       }
-      if (byteLengthUtf8(contractName) > 32) {
+      const nameLength = n.common.isForkVersionPassed('4.8.2.2')
+        ? (rawContractName?.length ?? byteLengthUtf8(contractName))
+        : byteLengthUtf8(contractName)
+      if (nameLength > 32) {
         return "contractName's length cannot be greater than 32"
       }
       if (percent < 0 || percent > 100) {

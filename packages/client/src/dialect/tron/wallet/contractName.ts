@@ -1,0 +1,23 @@
+/**
+ * ByteString.toStringUtf8()/Java's UTF-8 decoder preserves a BOM and replaces
+ * a complete encoded surrogate with one replacement character. WHATWG's
+ * decoder instead replaces each byte of that surrogate. Normalize just that
+ * malformed form before using the shared decoder for the remaining input.
+ */
+export function decodeContractName(bytes: Uint8Array): string {
+  const decoder = new TextDecoder('utf-8', { ignoreBOM: true })
+  const parts: string[] = []
+  let start = 0
+  let at = 0
+  while (at + 1 < bytes.length) {
+    if (bytes[at] === 0xed && bytes[at + 1] >= 0xa0 && bytes[at + 1] <= 0xbf) {
+      parts.push(decoder.decode(bytes.subarray(start, at)), '\ufffd')
+      at += at + 2 < bytes.length && (bytes[at + 2] & 0xc0) === 0x80 ? 3 : 2
+      start = at
+    } else {
+      at++
+    }
+  }
+  parts.push(decoder.decode(bytes.subarray(start)))
+  return parts.join('')
+}

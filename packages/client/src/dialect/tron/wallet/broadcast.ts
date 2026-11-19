@@ -1,4 +1,4 @@
-import { bytesToHex, hexToBytes } from '@tvmjs/util'
+import { bytesToHex, concatBytes, hexToBytes } from '@tvmjs/util'
 import { utils } from 'tronweb'
 
 import { boolParam, parseTronAddress, toBase58, toTronHex } from '../address.ts'
@@ -31,6 +31,7 @@ import {
   withdrawExpireUnfreeze,
 } from './builders.ts'
 import { adaptContract, assetIdOf } from './contractAdapter.ts'
+import { decodeContractName } from './contractName.ts'
 
 import type { AssetMeta } from '../../../core/assets.ts'
 import type { AdaptedContract } from './contractAdapter.ts'
@@ -100,7 +101,11 @@ interface TransactionProto {
         getPermissionId(): number
         getProvider_asU8(): Uint8Array
         getContractname_asU8(): Uint8Array
-        getParameter(): { getTypeUrl(): string; getValue_asU8(): Uint8Array }
+        getParameter(): {
+          getTypeUrl(): string
+          getValue_asU8(): Uint8Array
+          setValue(value: Uint8Array): void
+        }
       }[]
     }
     getSignatureList_asU8(): Uint8Array[]
@@ -132,7 +137,10 @@ function lowerHexFields(value: unknown): unknown {
 
 type ProtobufValue = bigint | Uint8Array
 
-function protobufFields(bytes: Uint8Array): Map<number, ProtobufValue[]> {
+function protobufFields(
+  bytes: Uint8Array,
+  visit?: (field: number, wire: number, value: ProtobufValue, raw: Uint8Array) => void,
+): Map<number, ProtobufValue[]> {
   const fields = new Map<number, ProtobufValue[]>()
   let at = 0
   const varint = (): bigint => {
@@ -148,6 +156,7 @@ function protobufFields(bytes: Uint8Array): Map<number, ProtobufValue[]> {
     }
   }
   while (at < bytes.length) {
+    const start = at
     const key = varint()
     const field = Number(key >> 3n)
     const wire = Number(key & 7n)
@@ -170,8 +179,41 @@ function protobufFields(bytes: Uint8Array): Map<number, ProtobufValue[]> {
     const stated = fields.get(field)
     if (stated === undefined) fields.set(field, [value])
     else stated.push(value)
+    visit?.(field, wire, value, bytes.subarray(start, at))
   }
   return fields
+}
+
+/**
+ * Generated JS string decoding can drop malformed UTF-8 or consume the next
+ * field. Remove only SmartContract.name from the projection sent to that
+ * decoder, retaining its original bytes separately. Signed raw_data is never
+ * rewritten; the projection is used only to read the other contract fields.
+ */
+function smartContractProjection(bytes: Uint8Array): { bytes: Uint8Array; name: Uint8Array } {
+  const parts: Uint8Array[] = []
+  let name: Uint8Array = new Uint8Array()
+  protobufFields(bytes, (field, wire, value, raw) => {
+    if (field !== 2 || wire !== 2 || !(value instanceof Uint8Array)) {
+      parts.push(raw)
+      return
+    }
+    const smartParts: Uint8Array[] = []
+    protobufFields(value, (child, childWire, childValue, childRaw) => {
+      if (child === 7 && childWire === 2 && childValue instanceof Uint8Array) name = childValue
+      else smartParts.push(childRaw)
+    })
+    const smart = concatBytes(...smartParts)
+    const length: number[] = []
+    let size = smart.length
+    while (size > 127) {
+      length.push((size & 127) | 128)
+      size = Math.floor(size / 128)
+    }
+    length.push(size)
+    parts.push(concatBytes(Uint8Array.of(0x12), Uint8Array.from(length), smart))
+  })
+  return { bytes: concatBytes(...parts), name }
 }
 
 function protobufInteger(value: bigint): number | bigint {
@@ -380,6 +422,11 @@ function decodeHexTransaction(hex: string): SignedTronTx {
   // Only its projection copy is changed; rawBytes remain the signed representation.
   const auths = rawPb.getAuthsList()
   rawPb.clearAuthsList()
+  const parameter = contracts[0].getParameter()
+  const valueBytes = parameter.getValue_asU8()
+  const projection =
+    type === 'CreateSmartContract' ? smartContractProjection(valueBytes) : undefined
+  if (projection !== undefined) parameter.setValue(projection.bytes)
   let rawData: SignedTronTx['raw_data']
   try {
     rawData = deserializeTransaction(type, bytesToHex(rawPb.serializeBinary()).slice(2))
@@ -392,9 +439,10 @@ function decodeHexTransaction(hex: string): SignedTronTx {
     rawData.contract[0].parameter.value = unfreezeAssetValue(
       contracts[0].getParameter().getValue_asU8(),
     ) as SignedTronTx['raw_data']['contract'][number]['parameter']['value']
+  } finally {
+    if (projection !== undefined) parameter.setValue(valueBytes)
   }
   const first = rawData.contract[0] as unknown as Record<string, unknown>
-  const valueBytes = contracts[0].getParameter().getValue_asU8()
   if (first.type === 'AssetIssueContract') {
     const parameter = first.parameter as { value?: Record<string, unknown> }
     parameter.value = assetIssueValue(valueBytes)
@@ -421,10 +469,14 @@ function decodeHexTransaction(hex: string): SignedTronTx {
     }
   }
   if (first.type === 'CreateSmartContract') {
-    const extras = smartContractExtras(valueBytes)
+    const extras = smartContractExtras(projection?.bytes ?? valueBytes)
     if (extras !== undefined) {
       const value = (first.parameter as { value: Record<string, unknown> }).value
       Object.assign(value.new_contract as Record<string, unknown>, extras)
+    }
+    if (projection !== undefined) {
+      const value = (first.parameter as { value: Record<string, unknown> }).value
+      ;(value.new_contract as Record<string, unknown>).name = decodeContractName(projection.name)
     }
   }
   if (rawPb.getRefBlockNum() !== 0) rawData.ref_block_num = rawPb.getRefBlockNum()
@@ -451,7 +503,7 @@ function decodeHexTransaction(hex: string): SignedTronTx {
     raw_data_hex: rawDataHex,
     signature: decoded.getSignatureList_asU8().map((entry) => bytesToHex(entry).slice(2)),
   } as SignedTronTx
-  bindRawData(tx, rawBytes)
+  bindRawData(tx, rawBytes, projection?.name)
   return tx
 }
 
