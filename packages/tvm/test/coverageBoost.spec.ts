@@ -2095,7 +2095,7 @@ describe('TVM Coverage Boost Suite', () => {
         _debug: debugLogger,
       })
       expect(debugLogger.log).toHaveBeenCalled()
-      expect(resM0.returnValue.length).toBe(32)
+      expect(resM0.returnValue.length).toBe(0)
 
       const modexpDataM5 = new Uint8Array(modexpDataM0)
       modexpDataM5.set(setLengthLeft(hexToBytes('0x05'), 32), 160)

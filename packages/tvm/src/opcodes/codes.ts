@@ -426,7 +426,10 @@ export function getOpcodesForHF(common: Common, customOpcodes?: CustomOpcode[]):
     }
   }
   for (const eipOps of eipOpcodes) {
-    if (common.isActivatedEIP(eipOps.eip)) {
+    if (
+      common.isActivatedEIP(eipOps.eip) ||
+      (eipOps.eip === 7939 && common.isActivatedProposal(96))
+    ) {
       opcodeBuilder = { ...opcodeBuilder, ...eipOps.opcodes }
     }
   }

@@ -140,6 +140,27 @@ This library by default uses JavaScript implementations for the basic standard c
 
 ## TRON Energy accounting
 
+### Proposal 96 (Osaka)
+
+`Common({ chain: TronMainnet, activatedProposals: [96] })` selects the supported
+Osaka subset: CLZ, MODEXP, P256VERIFY and signature input validation. This does
+not mutate Common's EIP list. The existing explicit `eips: [7939]` CLZ option
+remains available independently. VOTEWITNESS/resource operations are not implemented.
+
+| MODEXP behavior | P96 disabled | P96 enabled |
+| --- | --- | --- |
+| Pricing | Old multiplication complexity × adjusted exponent length ÷ 20, no minimum | TIP-7883, minimum 500 Energy |
+| Argument lengths | Legacy int32-saturated lengths | At most 1024 bytes each; longer input fails the call frame |
+| Zero modulus | Empty output | `modLen` zero bytes |
+| Empty base/modulus with exponent longer than 1024 bytes | Whole-transaction `OUT_OF_TIME` from fork 4.8.1.1 | Call-frame failure from the argument cap |
+
+P256VERIFY at `0x100` charges 6900 Energy, accepts exactly 160 input bytes,
+returns a 32-byte `1` for a valid signature and empty output for invalid inputs.
+Below 6900 Energy the call fails. CLZ charges 5 Energy plus instruction setup.
+The default client enables P96; plain `new Common({ chain: TronMainnet })` does
+not. Tests cover both settings against source-derived expectations from java-tron
+v4.8.2.3 (`5c449a18…`); live Java differential validation remains pending.
+
 The default schedule follows java-tron [GreatVoyage-v4.8.2 EnergyCost](https://github.com/tronprotocol/java-tron/blob/f8ff7c76f45ab41d9bb76922329657506819701b/actuator/src/main/java/org/tron/core/vm/EnergyCost.java). It uses version-0 call forwarding, no dynamic Energy penalty, the original memory instruction schedule, and the SELFDESTRUCT restriction already selected by this profile. These are execution settings, not a claim about the current governance state of a network.
 
 | Operation | Energy |
@@ -578,7 +599,7 @@ npm run test:node --workspace @tvmjs/tvm
 npm run test:browser --workspace @tvmjs/tvm
 ```
 
-Browser tests require a local Playwright Chromium installation. Both suites include the bundled MODEXP vectors and the Noble/MCL BLS helper vectors. BLS fixtures use JSON imports so Browser runs the same cases without a filesystem loader. Direct BLS/P256 helper tests do not enable those capabilities in the TRON execution profile.
+Browser tests require a local Playwright Chromium installation. Both suites include the bundled MODEXP vectors, Osaka gate/boundary cases and the Noble/MCL BLS helper vectors. BLS fixtures use JSON imports so Browser runs the same cases without a filesystem loader. BLS helper tests do not activate BLS capabilities; P256 tests cover both its helper and Proposal 96 registration.
 
 The v1.2.0 test migration follows these rules:
 

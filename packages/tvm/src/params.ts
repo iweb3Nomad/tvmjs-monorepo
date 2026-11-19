@@ -9,6 +9,9 @@ export const paramsTVM: ParamsDict = {
    * SELFDESTRUCT follows the restriction already selected by this profile.
    */
   tron: {
+    modexpGquaddivisorGas: 20,
+    // P96 selects CLZ even without an explicit EIP-7939 override.
+    clzGas: 5,
     expByteGas: 10,
     balanceGas: 20,
     extcodesizeGas: 20,

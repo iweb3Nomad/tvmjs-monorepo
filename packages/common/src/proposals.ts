@@ -24,6 +24,8 @@ export const tronProposalsDict: TronProposalsDict = Object.freeze({
   /**
    * Proposal 96: ALLOW_TVM_OSAKA
    * Scope: EIP-7939, EIP-7823, EIP-7883, EIP-7951, TIP-854, TIP-871
+   * TVM gates CLZ, MODEXP, P256VERIFY and signature input validation directly
+   * on this proposal. VOTEWITNESS and resource opcodes remain unsupported.
    */
   96: Object.freeze({ name: 'ALLOW_TVM_OSAKA' }),
 })
