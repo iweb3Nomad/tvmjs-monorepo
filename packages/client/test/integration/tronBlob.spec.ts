@@ -16,6 +16,11 @@ describe('Proposal 89 across native client execution paths', () => {
           runtime: { common: { activatedProposals: enabled ? [65, 89] : [65, 96] } },
         })
         const provider = new TronProvider(node)
+        const chain = await provider.request({ method: 'wallet/getchainparameters' })
+        assert.strictEqual(
+          Number(chain.chainParameter.find((entry) => entry.key === 'getAllowTvmBlob')?.value ?? 0),
+          Number(enabled),
+        )
         const { privateKeys } = await node.admin.accounts()
         const [owner, contract] = privateKeys.map((key) =>
           TronWeb.address.toHex(TronWeb.address.fromPrivateKey(key) as string),

@@ -404,7 +404,7 @@ describe('tre_* / debug_* over POST /tre (JSON-RPC 2.0)', () => {
     const info = (await (await fetch(`${baseUrl}/wallet/getnodeinfo`)).json()) as {
       configNodeInfo: { codeVersion: string }
     }
-    assert.strictEqual(info.configNodeInfo.codeVersion, '4.8.2')
+    assert.strictEqual(info.configNodeInfo.codeVersion, '4.8.2.3')
   })
 
   it('serves one block per wallet, each numbered from its own zero', async () => {

@@ -14,11 +14,12 @@ import type { Handler, Registry } from '../../registry.ts'
 const BLOCK_INTERVAL_MS = 3_000
 
 /**
- * The node-info response carries a release identifier and matching build
- * number. They stay fixed for response compatibility; this client's own
- * identity is available from the admin route and Server header.
+ * Fixed response baseline, from java-tron's framework/.../program/Version.java
+ * at 5c449a18a2bb995d3b688d1587e664d909b473c7. Execution forkVersion selects
+ * guards independently; this client's identity is on admin and Server headers.
  */
-const NODE_INFO_CODE_VERSION = '4.8.2'
+const NODE_INFO_CODE_VERSION = '4.8.2.3'
+const NODE_INFO_VERSION_NUM = '18830'
 
 /**
  * The stored maintenance time, which only ever moves when a block crosses a
@@ -149,7 +150,7 @@ export function registerNodeInfoHandlers(registry: Registry): void {
       configNodeInfo: {
         codeVersion: NODE_INFO_CODE_VERSION,
         // the build number that ships with the advertised codeVersion
-        versionNum: '18817',
+        versionNum: NODE_INFO_VERSION_NUM,
         p2pVersion: '11111',
         // the P2P listen port, which this node does not open; the HTTP port
         // belongs to a different field
@@ -283,7 +284,7 @@ export function registerNodeInfoHandlers(registry: Registry): void {
         { key: 'getAllowStrictMath', value: 1 },
         { key: 'getConsensusLogicOptimization', value: 1 },
         { key: 'getAllowTvmCancun', value: 1 },
-        { key: 'getAllowTvmBlob', value: 1 },
+        { key: 'getAllowTvmBlob', value: node.common.isActivatedProposal(89) ? 1 : 0 },
         { key: 'getAllowTvmSelfdestructRestriction', value: 1 },
         { key: 'getProposalExpireTime', value: 259_200_000 },
         {
@@ -293,6 +294,9 @@ export function registerNodeInfoHandlers(registry: Registry): void {
         { key: 'getAllowTvmPrague', value: 0 },
         { key: 'getAllowHardenResourceCalculation', value: 0 },
         { key: 'getAllowHardenExchangeCalculation', value: 0 },
+        // This local profile always uses independent full-slot storage keys.
+        // P99-off legacy row aliases and old-row migration are unsupported.
+        { key: 'getAllowOptimizeTvmStorage', value: 1 },
       ],
     }
   })

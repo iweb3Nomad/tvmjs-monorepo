@@ -166,6 +166,20 @@ In a program, add optional `runtime` settings alongside the initial-state proper
 | `runtime.common` | Configures supported options from `@tvmjs/common`: `eips`, `activatedProposals`, `params` and `forkVersion` (java-tron fork version for fork-gated rules, default `4.8.2.3`). |
 | `runtime.maxTraceBytes` | Safe integer allocation budget per debug trace in bytes. Minimum 64 KiB; default 32 MiB. Smaller settings are rejected at startup; RPC options cannot override it. |
 
+`wallet/getnodeinfo` reports the fixed java-tron response baseline `4.8.2.3`
+(build `18830`). Selecting an earlier `runtime.common.forkVersion` changes
+fork-gated execution checks; it does not change this reference-version label.
+The admin routes and HTTP `Server` header report the installed TVMJS version.
+
+`wallet/getchainparameters` reports P65, P89 and P96 from their execution
+proposal selections. Lists replace the defaults, so enabling Blob compatibility
+instructions alongside the default gates uses `[65, 89, 96]`.
+`getAllowOptimizeTvmStorage` is fixed at `1` for this local profile's full-slot
+logical storage addressing. P99-off legacy aliases, Java storage-row formats
+and old-row migration are unsupported; the parameter does not imply matching
+Java state roots. P99-on differential validation is still pending. Proposal 102
+belongs to a later reference release and is not reported by this baseline.
+
 ## Implemented functionality
 
 The client currently implements:
