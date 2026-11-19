@@ -685,23 +685,6 @@ export class TVM implements TVMInterface {
       errorMessage = e
     }
 
-    let exit = false
-    if (
-      message.code === undefined ||
-      (typeof message.code !== 'function' && message.code.length === 0)
-    ) {
-      exit = true
-      if (this.DEBUG) {
-        debug(`Exit early on no code (CREATE)`)
-      }
-    }
-    if (errorMessage !== undefined) {
-      exit = true
-      if (this.DEBUG) {
-        debug(`Exit early on value transfer overflowed (CREATE)`)
-      }
-    }
-
     // EIP-7708: Create ETH transfer log for contract creation with value
     let eip7708CreateLog: Log | undefined
     if (
@@ -719,7 +702,10 @@ export class TVM implements TVMInterface {
       }
     }
 
-    if (exit) {
+    if (errorMessage !== undefined) {
+      if (this.DEBUG) {
+        debug(`Exit early on value transfer overflowed (CREATE)`)
+      }
       if (this.common.isActivatedEIP(6800) || this.common.isActivatedEIP(7864)) {
         const createCompleteAccessGas = message.accessWitness!.writeAccountHeader(message.to)
         gasLimit -= createCompleteAccessGas
@@ -753,15 +739,29 @@ export class TVM implements TVMInterface {
       }
     }
 
-    if (this.DEBUG) {
-      debug(`Start bytecode processing...`)
-    }
+    let result: ExecResult
+    if (
+      message.code === undefined ||
+      (typeof message.code !== 'function' && message.code.length === 0)
+    ) {
+      // Empty initcode still reaches java-tron's code-saving checks below.
+      result = {
+        executionGasUsed: message.gasLimit - gasLimit,
+        gasRefund: message.gasRefund,
+        returnValue: new Uint8Array(0),
+        logs: eip7708CreateLog ? [eip7708CreateLog] : undefined,
+      }
+    } else {
+      if (this.DEBUG) {
+        debug(`Start bytecode processing...`)
+      }
 
-    // run the message with the updated gas limit and add accessed gas used to the result
-    let result = await this.runInterpreter({ ...message, gasLimit, isCreate: true } as Message, {
-      initialLogs: eip7708CreateLog ? [eip7708CreateLog] : undefined,
-    })
-    result.executionGasUsed += message.gasLimit - gasLimit
+      // run the message with the updated gas limit and add accessed gas used to the result
+      result = await this.runInterpreter({ ...message, gasLimit, isCreate: true } as Message, {
+        initialLogs: eip7708CreateLog ? [eip7708CreateLog] : undefined,
+      })
+      result.executionGasUsed += message.gasLimit - gasLimit
+    }
 
     // fee for size of the return value
     let totalGas = result.executionGasUsed

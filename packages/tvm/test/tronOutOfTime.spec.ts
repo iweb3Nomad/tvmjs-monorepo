@@ -8,6 +8,7 @@ import {
   concatBytes,
   createAccount,
   createAddressFromString,
+  generateTronContractAddress,
   hexToBytes,
   setLengthLeft,
   utf8ToBytes,
@@ -311,6 +312,71 @@ describe('java-tron OUT_OF_TIME: deployment carrying contract hash fields', () =
     const result = await create(RETURNS_STOP)
     assertWholeTransactionFailed(result, 'CPU timeout for contract hash fields')
     assert.isUndefined(result.createdAddress)
+  })
+
+  it('rejects empty initcode and rolls back the deployment and its value transfer', async () => {
+    const tvm = await createTVM({ common: commonAt('4.8.2.2') })
+    const deployed = new Address(generateTronContractAddress(ROOT_TX, CALLER.bytes))
+    await tvm.stateManager.putAccount(CALLER, createAccount({ balance: 10n }))
+
+    const result = await tvm.runCall({
+      caller: CALLER,
+      data: new Uint8Array(),
+      gasLimit: GAS_LIMIT,
+      rootTransactionId: ROOT_TX,
+      value: 7n,
+      contractHashFields: true,
+    })
+
+    assertWholeTransactionFailed(result, 'CPU timeout for contract hash fields')
+    assert.isUndefined(result.createdAddress)
+    assert.isUndefined(await tvm.stateManager.getAccount(deployed))
+    assert.deepEqual(await tvm.stateManager.getCode(deployed), new Uint8Array())
+    assert.strictEqual((await tvm.stateManager.getAccount(CALLER))?.balance, 10n)
+    assert.strictEqual((await tvm.stateManager.getAccount(CALLER))?.nonce, 0n)
+
+    // The failed public call must release its flag and checkpoints.
+    const retry = await tvm.runCall({
+      caller: CALLER,
+      data: new Uint8Array(),
+      gasLimit: GAS_LIMIT,
+      rootTransactionId: ROOT_TX,
+      value: 7n,
+    })
+    assert.isUndefined(retry.execResult.exceptionError)
+    assert.strictEqual(retry.execResult.executionGasUsed, 0n)
+    assert.strictEqual((await tvm.stateManager.getAccount(deployed))?.balance, 7n)
+  })
+
+  it('preserves zero-cost empty deployments before the fork or without hash fields', async () => {
+    for (const opts of [{ forkVersion: '4.8.2.1' }, { contractHashFields: false }]) {
+      const result = await create(new Uint8Array(), opts)
+      assert.isUndefined(result.execResult.exceptionError, JSON.stringify(opts))
+      assert.isDefined(result.createdAddress)
+      assert.strictEqual(result.execResult.executionGasUsed, 0n)
+    }
+  })
+
+  it('preserves transfer overflow errors with empty and non-empty initcode', async () => {
+    for (const data of [new Uint8Array(), RETURNS_STOP]) {
+      const tvm = await createTVM({ common: commonAt('4.8.2.3') })
+      const value = 2n ** 256n
+      await tvm.stateManager.putAccount(CALLER, createAccount({ balance: value }))
+      const result = await tvm.runCall({
+        caller: CALLER,
+        data,
+        gasLimit: GAS_LIMIT,
+        rootTransactionId: ROOT_TX,
+        value,
+        contractHashFields: true,
+      })
+      assert.strictEqual(
+        result.execResult.exceptionError?.error,
+        TVMError.errorMessages.VALUE_OVERFLOW,
+      )
+      assert.strictEqual(result.execResult.executionGasUsed, 0n)
+      assert.strictEqual((await tvm.stateManager.getAccount(CALLER))?.balance, value)
+    }
   })
 
   it('overrides a failed constructor, which leaves nothing to pay for the code', async () => {
