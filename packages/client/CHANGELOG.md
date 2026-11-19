@@ -3,6 +3,7 @@
 
 ## Unreleased
 
+- Store wallet permission updates in the root-bound `Account` consumed by 0x0a, with exact int64 thresholds/weights. Wallet queries, pending execution, rollback, deployment copies and historical trace now read the same permission state. Normal account creation stores owner/active defaults; bare contracts retain no active permission. Genesis permissions now contribute to the state root and derived local chain ID, so newly created nodes may have a different chain ID for the same allocation. Pin `@tvmjs/util@1.3.0`; the unsigned transaction builder retains its safe-integer signing limit.
 - Prepare `1.1.0` with exact dependencies on `@tvmjs/common@1.3.0`, `@tvmjs/statemanager@1.3.0`, `@tvmjs/tvm@1.3.0` and `@tvmjs/vm@1.2.1`. Publish these dependencies before the client; the registry's existing statemanager `1.2.0` does not provide the `adoptState()` API used to publish successful deployments.
 - Pin `@tvmjs/block@1.2.1`; the updated dependency chain selects `@tvmjs/mpt@1.0.3` and `@tvmjs/binarytree@1.2.1` instead of the previously published implementations.
 - Preserve complete opcode and memory traces by default, subject to a 32 MiB estimated allocation budget. `runtime.maxTraceBytes` must be a safe integer of at least 64 KiB; invalid startup settings are rejected. Exceeding the budget aborts isolated replay and returns `trace size limit exceeded` (`-32000`) without partial data. A positive `limit` explicitly limits captured steps; `0` means unlimited steps within the budget.

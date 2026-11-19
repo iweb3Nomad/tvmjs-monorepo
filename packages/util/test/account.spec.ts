@@ -16,6 +16,7 @@ import {
   createAccount,
   createAccountFromBytesArray,
   createAccountFromRLP,
+  createDefaultTronPermissions,
   createPartialAccount,
   createPartialAccountFromRLP,
   equalsBytes,
@@ -48,6 +49,50 @@ import type { AccountBodyBytes, AccountData, PrefixedHexString } from '../src/in
 const _0n = BigInt(0)
 
 describe('Account', () => {
+  it('round-trips exact int64 permission values and retains small number compatibility', () => {
+    for (const value of [1, Number.MAX_SAFE_INTEGER, 9007199254740993n, (1n << 63n) - 1n]) {
+      const permissions = createDefaultTronPermissions(new Uint8Array(20).fill(1))
+      permissions[1].threshold = value
+      permissions[1].keys[0].weight = value
+      const account = createAccount({ activePermissions: permissions })
+      const restored = createAccountFromRLP(account.serialize())
+      assert.strictEqual(restored.getPermissionById(2)!.threshold, value)
+      assert.strictEqual(restored.getPermissionById(2)!.keys[0].weight, value)
+      assert.deepEqual(restored.serialize(), account.serialize())
+    }
+    const permissions = createDefaultTronPermissions(new Uint8Array(20))
+    const legacy = createAccount({ activePermissions: permissions }).serialize()
+    permissions[1].threshold = 1n
+    permissions[1].keys[0].weight = 1n
+    assert.deepEqual(createAccount({ activePermissions: permissions }).serialize(), legacy)
+  })
+
+  it('rejects unsafe numbers and out-of-range int64 permission values before encoding', () => {
+    for (const value of [Number.MAX_SAFE_INTEGER + 1, NaN, Infinity, 1.5, -1n, 1n << 63n]) {
+      for (const field of ['threshold', 'weight']) {
+        const permissions = createDefaultTronPermissions(new Uint8Array(20))
+        if (field === 'threshold') permissions[1].threshold = value
+        else permissions[1].keys[0].weight = value
+        assert.throws(
+          () => createAccount({ activePermissions: permissions }).serialize(),
+          /Permission/,
+        )
+      }
+    }
+  })
+
+  it('owns default permission bytes independently for every account and permission', () => {
+    const address = new Uint8Array(20).fill(1)
+    const permissions = createDefaultTronPermissions(address)
+    address.fill(2)
+    permissions[0].keys[0].address.fill(3)
+    assert.deepEqual(permissions[1].keys[0].address, new Uint8Array(20).fill(1))
+    assert.deepEqual(
+      createDefaultTronPermissions(new Uint8Array(20))[0].keys[0].address,
+      new Uint8Array(20),
+    )
+    assert.throws(() => createDefaultTronPermissions(new Uint8Array(21)), /length of 20/)
+  })
   it('empty constructor', () => {
     const account = new Account()
     assert.strictEqual(account.nonce, _0n, 'should have zero nonce')

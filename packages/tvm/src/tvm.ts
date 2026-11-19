@@ -12,6 +12,7 @@ import {
   MAX_INTEGER,
   bytesToUnprefixedHex,
   createBlockLevelAccessList,
+  createDefaultTronPermissions,
   createZeroAddress,
   equalsBytes,
   generateTronAddress2,
@@ -425,6 +426,7 @@ export class TVM implements TVMInterface {
         }
       }
       toAccount = new Account()
+      toAccount.activePermissions = createDefaultTronPermissions(message.to.bytes)
     }
     // Supplied bytecode needs an account for its execution context. Empty calls
     // and precompiles without a transfer must not create a missing recipient.

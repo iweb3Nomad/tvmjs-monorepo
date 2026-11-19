@@ -55,7 +55,7 @@
     "@tvmjs/statemanager": "1.3.0",
     "@tvmjs/tvm": "1.3.0",
     "@tvmjs/tx": "1.2.1",
-    "@tvmjs/util": "1.2.0",
+    "@tvmjs/util": "1.3.0",
     "debug": "4.4.0",
     "eventemitter3": "5.0.1"
   },

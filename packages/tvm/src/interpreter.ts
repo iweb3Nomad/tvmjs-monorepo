@@ -10,6 +10,7 @@ import {
   bigIntToHex,
   bytesToBigInt,
   bytesToHex,
+  createDefaultTronPermissions,
   equalsBytes,
   setLengthLeft,
   setLengthRight,
@@ -1394,6 +1395,7 @@ export class Interpreter {
       let toAccount = await this._stateManager.getAccount(toAddress)
       if (!toAccount) {
         toAccount = new Account()
+        toAccount.activePermissions = createDefaultTronPermissions(toAddress.bytes)
       }
       const originalBalance = toAccount.balance
       toAccount.balance += contractBalance

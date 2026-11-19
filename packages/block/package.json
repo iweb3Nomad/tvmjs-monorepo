@@ -57,7 +57,7 @@
     "@tvmjs/mpt": "1.0.3",
     "@tvmjs/rlp": "1.0.0",
     "@tvmjs/tx": "1.2.1",
-    "@tvmjs/util": "1.2.0"
+    "@tvmjs/util": "1.3.0"
   },
   "devDependencies": {
     "@tvmjs/testdata": "1.0.0"

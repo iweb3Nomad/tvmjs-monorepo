@@ -1,6 +1,13 @@
 import { sha256 } from '@noble/hashes/sha2.js'
 import type { Permission } from '@tvmjs/util'
-import { Address, bigIntToBytes, bytesToHex, concatBytes, setLengthLeft } from '@tvmjs/util'
+import {
+  Address,
+  bigIntToBytes,
+  bytesToHex,
+  concatBytes,
+  createDefaultTronPermissions,
+  setLengthLeft,
+} from '@tvmjs/util'
 
 import { TVMError, TronOutOfTimeError, checkOutOfTime } from '../errors.ts'
 import { OOGResult } from '../tvm.ts'
@@ -61,9 +68,13 @@ export async function precompile0a(opts: PrecompileInput): Promise<ExecResult> {
 
     if (account) {
       try {
-        const permission = account.getPermissionById(permissionId)
+        // AccountCapsule supplies an owner permission even for bare accounts
+        // (including contracts), but never synthesizes an active/witness permission.
+        const permission =
+          account.getPermissionById(permissionId) ??
+          (permissionId === 0 ? createDefaultTronPermissions(addr)[0] : null)
         if (permission) {
-          let totalWeight = 0
+          let totalWeight = 0n
           const executedSignList = new Set()
           const executedAddrList = new Set()
           for (const sign of signatures) {
@@ -79,19 +90,19 @@ export async function precompile0a(opts: PrecompileInput): Promise<ExecResult> {
             }
 
             const weight = getWeight(permission, recoveredAddr)
-            if (weight === 0) {
+            if (weight === 0n) {
               return {
                 executionGasUsed: gasUsed,
                 returnValue: new Uint8Array(DataWord.WORD_SIZE),
               }
             }
 
-            totalWeight += weight
+            totalWeight = BigInt.asIntN(64, totalWeight + weight)
             executedAddrList.add(bytesToHex(recoveredAddr))
             executedSignList.add(signHexStr)
           }
 
-          if (totalWeight >= permission.threshold) {
+          if (totalWeight >= BigInt(permission.threshold)) {
             const returnValue = new Uint8Array(DataWord.WORD_SIZE)
             returnValue[DataWord.WORD_SIZE - 1] = 1
             return {
@@ -125,8 +136,8 @@ function getWeight(permission: Permission, address: Uint8Array) {
   const keys = permission.keys
   for (const key of keys) {
     if (DataWord.equalAddressByteArray(key.address, address)) {
-      return key.weight
+      return BigInt(key.weight)
     }
   }
-  return 0
+  return 0n
 }

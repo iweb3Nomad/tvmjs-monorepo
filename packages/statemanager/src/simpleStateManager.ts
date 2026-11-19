@@ -14,6 +14,8 @@ function copyAccount(account: Account | undefined): Account | undefined {
   // through REVERT and OOG, even when the Account instances themselves are copied.
   return Object.assign(Object.create(Object.getPrototypeOf(account)), account, {
     _asset: account._asset === null ? null : { ...account._asset },
+    _activePermissions:
+      account._activePermissions === null ? null : structuredClone(account._activePermissions),
   })
 }
 

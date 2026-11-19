@@ -58,7 +58,7 @@
     "@tvmjs/binarytree": "1.2.1",
     "@tvmjs/common": "1.3.0",
     "@tvmjs/statemanager": "1.3.0",
-    "@tvmjs/util": "1.2.0",
+    "@tvmjs/util": "1.3.0",
     "debug": "4.4.0",
     "eventemitter3": "5.0.1"
   },

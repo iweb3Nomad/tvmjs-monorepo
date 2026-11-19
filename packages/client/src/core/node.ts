@@ -10,6 +10,7 @@ import {
   bytesToBigInt,
   bytesToHex,
   createAddressFromString,
+  createDefaultTronPermissions,
   hexToBytes,
   setLengthLeft,
 } from '@tvmjs/util'
@@ -42,7 +43,7 @@ import {
 
 import type { ParamsDict } from '@tvmjs/common'
 import type { ExecResult, InterpreterStep, Message } from '@tvmjs/tvm'
-import type { Address } from '@tvmjs/util'
+import type { Address, PermissionType } from '@tvmjs/util'
 
 import type { VM } from '@tvmjs/vm'
 
@@ -368,8 +369,6 @@ interface AccountRecord {
   name?: string
   /** unwithdrawn block rewards, in sun */
   allowance?: bigint
-  /** the reshaped permission set, absent while the defaults stand */
-  permissions?: StoredPermissionLike[]
   /** head-block time of the last committed energy preparation or billing */
   energyConsumedAt?: number
   /** locked issuance supply, for an issuer */
@@ -611,7 +610,10 @@ export class NodeCore {
     const stateManager = new MerkleStateManager({ common: base })
 
     const blackhole = createAddressFromString(BLACKHOLE_ADDRESS)
-    await stateManager.modifyAccountFields(blackhole, { balance: 0n })
+    await stateManager.modifyAccountFields(blackhole, {
+      balance: 0n,
+      activePermissions: [createDefaultTronPermissions(new Uint8Array(20))[0]],
+    })
     await stateManager.modifyAccountFields(tronHexToAddress(WITNESS_ADDRESS), {
       balance: WITNESS_INITIAL_BALANCE_SUN,
     })
@@ -623,7 +625,13 @@ export class NodeCore {
     for (const account of genesisAccounts) {
       const base58 = TronWeb.address.fromPrivateKey(account.privateKey) as string
       const address = tronHexToAddress(TronWeb.address.toHex(base58))
-      await stateManager.modifyAccountFields(address, { balance: account.balance })
+      const existing = await stateManager.getAccount(address)
+      await stateManager.modifyAccountFields(address, {
+        balance: account.balance,
+        ...(existing === undefined
+          ? { activePermissions: createDefaultTronPermissions(address.bytes) }
+          : {}),
+      })
     }
 
     // genesis (block 0) snapshots the prefunded state, and CHAINID is the tail
@@ -667,17 +675,6 @@ export class NodeCore {
       tronHexToAddress(WITNESS_ADDRESS),
       bytesToHex(new TextEncoder().encode('Zion')).slice(2),
     )
-    await node.setPermissions(blackhole, [
-      {
-        type: 0,
-        id: 0,
-        permissionName: 'owner',
-        threshold: 1n,
-        parentId: 0,
-        operations: new Uint8Array(),
-        keys: [{ address: new Uint8Array(20), weight: 1n }],
-      },
-    ])
     node.blocks.put(genesis, [], GENESIS_TIMESTAMP_MS)
     // block production starts at once: a head sitting at
     // genesis would print no number at all (0 is a proto3 default), and
@@ -1488,7 +1485,7 @@ export class NodeCore {
   private async plantContractAccount(address: Address): Promise<void> {
     const fresh = (await this.getAccount(address)) === undefined
     await this.noteCheatCreation(address)
-    await this.stateManager.modifyAccountFields(address, {})
+    await this.stateManager.modifyAccountFields(address, fresh ? { activePermissions: [] } : {})
     if (fresh) {
       this.recordFor(address).name = bytesToHex(new TextEncoder().encode('CreatedByTre')).slice(2)
     }
@@ -1620,17 +1617,32 @@ export class NodeCore {
   }
 
   /**
-   * Replace an account's permission set, ids as given. The set lives on the
-   * side record: thresholds and weights are int64, and the account encoding
-   * would narrow them through a number on the way back out.
+   * Replace permissions in the same root-bound Account read by the VM.
+   * Thresholds and weights retain exact int64 precision through serialization.
    */
   async setPermissions(owner: Address, permissions: StoredPermissionLike[]): Promise<void> {
-    this.recordFor(owner).permissions = permissions
+    await this.stateManager.modifyAccountFields(owner, {
+      activePermissions: structuredClone(permissions).map((permission) => ({
+        ...permission,
+        type: permission.type as PermissionType,
+      })),
+    })
+    await this.stateManager.flush()
   }
 
-  /** the stored permission set, absent while the account keeps its defaults */
-  storedPermissionsOf(owner: Address): StoredPermissionLike[] | undefined {
-    return this.accounts.get(addressKey(owner))?.permissions
+  /** The permission set stored at the current state root, with exact int64s. */
+  async storedPermissionsOf(owner: Address): Promise<StoredPermissionLike[] | undefined> {
+    const account = await this.stateManager.getAccount(owner)
+    if (account === undefined || account.activePermissions.length === 0) return undefined
+    return account.activePermissions.map((permission) => ({
+      ...permission,
+      threshold: BigInt(permission.threshold),
+      operations: new Uint8Array(permission.operations as Uint8Array),
+      keys: permission.keys.map((key) => ({
+        address: key.address.slice(),
+        weight: BigInt(key.weight),
+      })),
+    }))
   }
 
   /**
@@ -1660,7 +1672,7 @@ export class NodeCore {
   }
 
   /**
-   * Stamp an address with the head block time the first time it is written.
+   * Create a normal account with its default permissions and creation stamp.
    * Addresses already carrying state keep whatever stamp they arrived with,
    * which for the genesis allocation is no stamp at all.
    */
@@ -1670,6 +1682,9 @@ export class NodeCore {
     if ((await this.stateManager.getAccount(address)) !== undefined) return
     record.createdAt = this.blocks.height() < 0n ? 0 : this.blocks.head().timestampMs
     record.createdIn = this.blocks.height() < 0n ? 0n : this.blocks.height() + 1n
+    await this.stateManager.modifyAccountFields(address, {
+      activePermissions: createDefaultTronPermissions(address.bytes),
+    })
   }
 
   /**
@@ -1777,6 +1792,7 @@ export class NodeCore {
 
   /** add to an account's holding of a TRC-10 */
   async creditAsset(address: Address, tokenId: number, amount: bigint): Promise<void> {
+    await this.noteCreation(address)
     const account = (await this.stateManager.getAccount(address)) ?? new Account()
     const held = await this.getAssetBalance(address, tokenId)
     account.asset = { ...account.asset, [tokenId]: held + amount }
@@ -2745,6 +2761,7 @@ export class NodeCore {
     if (fromAccount === undefined || fromAccount.balance < amountSun || amountSun < 0n) return false
     fromAccount.balance -= amountSun
     await this.stateManager.putAccount(from, fromAccount)
+    await this.noteCreation(to)
     await this.stateManager.modifyAccountFields(to, {})
     const toAccount = (await this.stateManager.getAccount(to))!
     toAccount.balance += amountSun

@@ -13,7 +13,7 @@ import {
   toBytes,
   utf8ToBytes,
 } from './bytes.ts'
-import { BIGINT_0, KECCAK256_NULL, KECCAK256_RLP, MAX_UINT64 } from './constants.ts'
+import { BIGINT_0, KECCAK256_NULL, KECCAK256_RLP, MAX_INT64, MAX_UINT64 } from './constants.ts'
 import { EthereumJSErrorWithoutCode } from './errors.ts'
 import { assertIsBytes, assertIsHexString, assertIsString } from './helpers.ts'
 import { stripHexPrefix } from './internal.ts'
@@ -22,7 +22,8 @@ import type { BigIntLike, BytesLike, NestedUint8Array, PrefixedHexString } from 
 
 export interface Key {
   address: Uint8Array
-  weight: number
+  /** Exact non-negative int64. Numbers must be safe integers. */
+  weight: number | bigint
 }
 
 export const PermissionType = {
@@ -37,14 +38,54 @@ export interface Permission {
   type: PermissionType
   id: number
   permissionName: string
-  threshold: number
+  /** Exact non-negative int64. Numbers must be safe integers. */
+  threshold: number | bigint
   parentId: number
   operations: BytesLike
   keys: Key[]
 }
 
 function keysToRlp(keys: Key[]) {
-  return keys.map((ele) => [ele.address, ele.weight])
+  return keys.map((ele) => [ele.address, permissionInteger(ele.weight)])
+}
+
+function permissionInteger(value: number | bigint): bigint {
+  if (typeof value !== 'bigint' && !Number.isSafeInteger(value)) {
+    throw EthereumJSErrorWithoutCode('Permission values must be bigint or safe integer numbers')
+  }
+  const exact = BigInt(value)
+  if (exact < 0n || exact > MAX_INT64) {
+    throw EthereumJSErrorWithoutCode('Permission values must fit a non-negative int64')
+  }
+  return exact
+}
+
+// Keep the historical number representation when exact; larger int64s require bigint.
+function permissionIntegerFromRlp(bytes: Uint8Array): number | bigint {
+  const value = permissionInteger(bytesToBigInt(bytes))
+  return value <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(value) : value
+}
+
+export const DEFAULT_TRON_ACTIVE_OPERATIONS =
+  '7fff1fc0033ec30f000000000000000000000000000000000000000000000000'
+
+/** Default owner/active permissions for a newly created normal TRON account. */
+export function createDefaultTronPermissions(address: Uint8Array): Permission[] {
+  if (address.length !== 20) {
+    throw EthereumJSErrorWithoutCode('Default permission address must have a length of 20')
+  }
+  return [PermissionType.Owner, PermissionType.Active].map((type) => ({
+    type,
+    id: type === PermissionType.Owner ? 0 : 2,
+    permissionName: type === PermissionType.Owner ? 'owner' : 'active',
+    threshold: 1,
+    parentId: 0,
+    operations:
+      type === PermissionType.Owner
+        ? new Uint8Array()
+        : toBytes(`0x${DEFAULT_TRON_ACTIVE_OPERATIONS}`),
+    keys: [{ address: address.slice(), weight: 1 }],
+  }))
 }
 
 function permissionToRlp(permission: Permission) {
@@ -52,7 +93,7 @@ function permissionToRlp(permission: Permission) {
     permission.type,
     permission.id,
     permission.permissionName,
-    permission.threshold,
+    permissionInteger(permission.threshold),
     permission.parentId,
     permission.operations,
     keysToRlp(permission.keys),
@@ -63,7 +104,7 @@ function keysFromRlp(arr: any[]): Key[] {
   return arr.map((ele: any[]) => {
     return {
       address: ele[0],
-      weight: bytesToInt(ele[1]),
+      weight: permissionIntegerFromRlp(ele[1]),
     }
   })
 }
@@ -73,7 +114,7 @@ function permissionFromRlp(arr: any[]): Permission {
     type: bytesToInt(arr[0]) as PermissionType,
     id: bytesToInt(arr[1]),
     permissionName: new TextDecoder().decode(arr[2]),
-    threshold: bytesToInt(arr[3]),
+    threshold: permissionIntegerFromRlp(arr[3]),
     parentId: bytesToInt(arr[4]),
     operations: arr[5],
     keys: keysFromRlp(arr[6]),
@@ -311,7 +352,7 @@ export class Account {
     return this._asset[tokenIdToKey(tokenId)] ?? BIGINT_0
   }
 
-  get activePermissions() {
+  get activePermissions(): Permission[] {
     if (this._activePermissions !== null) {
       return this._activePermissions
     } else {

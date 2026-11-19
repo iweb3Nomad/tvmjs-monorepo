@@ -62,7 +62,7 @@
     "@noble/hashes": "2.0.1",
     "@tvmjs/common": "1.3.0",
     "@tvmjs/rlp": "1.0.0",
-    "@tvmjs/util": "1.2.0"
+    "@tvmjs/util": "1.3.0"
   },
   "engines": {
     "node": ">=20"

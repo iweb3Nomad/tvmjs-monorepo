@@ -238,7 +238,7 @@ async function accountJSON(
   const permissions = isContract
     ? []
     : node.isWitness(address)
-      ? storedPermissionsOnly(node, address)
+      ? await storedPermissionsOnly(node, address)
       : await permissionsOf(node, address)
   const frozenV2 = node.frozenV2Of(address)
   const storedFrozenV2Order = node.frozenV2OrderOf(address)

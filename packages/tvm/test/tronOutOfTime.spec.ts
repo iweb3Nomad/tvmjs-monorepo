@@ -151,6 +151,28 @@ describe('java-tron OUT_OF_TIME: whole-transaction failure', () => {
 })
 
 describe('java-tron OUT_OF_TIME: 0x0a repeated signer', () => {
+  it('preserves Java signed-long overflow when a legacy signer is counted twice', async () => {
+    const common = commonAt('4.7.0')
+    const tvm = await createTVM({ common })
+    const data = await multiSignInput(tvm, (sign) => [sign(1), lowV(sign(1))])
+    const owner = new Address(data.slice(12, 32))
+    const account = (await tvm.stateManager.getAccount(owner))!
+    const permission = account.getPermissionById(2)!
+    permission.threshold = (1n << 63n) - 1n
+    permission.keys[0].weight = permission.threshold - 1n
+    permission.keys[1].weight = 1n
+    await tvm.stateManager.putAccount(owner, account)
+    const result = await getActivePrecompiles(common).get('a'.padStart(40, '0'))!({
+      common,
+      _TVM: tvm,
+      data,
+      gasLimit: GAS_LIMIT,
+    })
+    assert.isUndefined(result.exceptionError)
+    assert.strictEqual(result.executionGasUsed, 3000n)
+    assert.deepEqual(result.returnValue, new Uint8Array(32))
+  })
+
   const run = async (forkVersion: string, signatures: Parameters<typeof multiSignInput>[1]) => {
     const common = commonAt(forkVersion)
     const tvm = await createTVM({ common })

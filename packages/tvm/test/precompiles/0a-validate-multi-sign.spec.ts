@@ -20,6 +20,65 @@ const precompileContractAddr = '000000000000000000000000000000000000000a'
 describe.each([TronMainnet, TronNile, TronShasta])(
   'Precompiles: VALIDATE-MULTI-SIGN on $name',
   (chain) => {
+    it.each(['transfer', 'selfdestruct'])(
+      'stores default permissions for a new %s recipient',
+      async (kind) => {
+        const common = new Common({ chain })
+        const tvm = await createTVM({ common })
+        const recipient = utils.accounts.generateAccount()
+        const address = createAddressFromString(`0x${recipient.address.hex.slice(2)}`)
+        const source = createAddressFromString(`0x${'11'.repeat(20)}`)
+        await tvm.stateManager.putAccount(source, createAccount({ balance: 10n }))
+        if (kind === 'selfdestruct') {
+          await tvm.stateManager.putCode(
+            source,
+            hexToBytes(`0x73${recipient.address.hex.slice(2)}ff`),
+          )
+          await tvm.runCall({ to: source, gasLimit: 100_000n })
+        } else {
+          await tvm.runCall({ caller: source, to: address, value: 1n, gasLimit: 100_000n })
+        }
+        const account = (await tvm.stateManager.getAccount(address))!
+        assert.deepEqual(
+          account.activePermissions.map((permission) => permission.id),
+          [0, 2],
+        )
+        const digest = sha256(
+          concatBytes(
+            hexToBytes(`0x${recipient.address.hex}`),
+            setLengthLeft(bigIntToBytes(2n), 4),
+            new Uint8Array(32),
+          ),
+        )
+        const abi = {
+          type: 'function',
+          name: 'validateMultiSign',
+          inputs: [
+            { name: 'owner', type: 'address' },
+            { name: 'id', type: 'uint256' },
+            { name: 'hash', type: 'bytes32' },
+            { name: 'signatures', type: 'bytes[]' },
+          ],
+        } as const
+        const data = hexToBytes(
+          utils.abi.encodeParamsV2ByABI(abi, [
+            recipient.address.hex,
+            2n,
+            new Uint8Array(32),
+            [sign(digest, `0x${recipient.privateKey}`)],
+          ]) as `0x${string}`,
+        )
+        const result = await getActivePrecompiles(common).get(precompileContractAddr)!({
+          common,
+          _TVM: tvm,
+          data,
+          gasLimit: 100_000n,
+        })
+        assert.isUndefined(result.exceptionError)
+        assert.deepEqual(result.returnValue, getOk())
+      },
+    )
+
     it('address do not exist', async () => {
       const common = new Common({ chain })
       const FUNC = getActivePrecompiles(common).get(precompileContractAddr)!
