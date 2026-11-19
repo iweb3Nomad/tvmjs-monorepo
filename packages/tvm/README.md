@@ -4,7 +4,7 @@
 
 EIP-170 runtime limits and EIP-3860 initcode limits/metering are removed. Omit `allowUnlimitedContractSize` and `allowUnlimitedInitCodeSize`; either key now throws, even with `false` or `undefined`. The corresponding instance properties, size parameters and error identifiers are removed. Code deposit, memory and CREATE2 hashing still consume Energy. See [contract size migration](../common/README.md#contract-size-configuration-in-v120).
 
-v1.2.0 removes Blob execution context and BLOBHASH/BLOBBASEFEE implementations. Passing `blobVersionedHashes` to a Message, `runCall()` or `runCode()` now throws. TRON Token opcodes and the multi-sign precompile at `0x0a` are preserved. See [Blob migration and affected packages](../common/README.md#blob-removal-in-v120).
+v1.2.0 removes Ethereum Blob execution context and BLOBHASH/BLOBBASEFEE implementations. v1.3.0 restores TRON's zero-valued compatibility instructions only when Proposal 89 is enabled. Passing `blobVersionedHashes` to a Message, `runCall()` or `runCode()` still throws. TRON Token opcodes and the multi-sign precompile at `0x0a` are preserved. See [Blob migration and affected packages](../common/README.md#blob-removal-in-v120).
 
 Caller-supplied block contexts with `parentBeaconBlockRoot` or `parent_beacon_block_root` are rejected before execution. EIP-4788 cannot be activated. See [Beacon root migration](../common/README.md#beacon-root-removal-in-v120).
 
@@ -139,6 +139,21 @@ Additionally, this example shows how to use events to listen to the inner workin
 This library by default uses JavaScript implementations for the basic standard crypto primitives like hashing or signature verification (for included txs). See `@tvmjs/common` [README](https://github.com/tronweb3/tvmjs-monorepo/tree/master/packages/common) for instructions on how to replace them with, e.g., a more performant WASM implementation by using a shared `common` instance.
 
 ## TRON Energy accounting
+
+### Proposal 89 (Blob compatibility instructions)
+
+Enable `activatedProposals: [89]` to select TRON's BLOBHASH (`0x49`, 3 Energy)
+and BLOBBASEFEE (`0x4a`, 2 Energy). BLOBHASH consumes one stack index and pushes
+zero for every index; BLOBBASEFEE pushes zero without consuming an argument.
+Normal stack bounds and Energy limits apply. Both opcodes are invalid when
+Proposal 89 is disabled, including when Proposal 96 is enabled alone.
+
+The existing defaults are unchanged. For example, a client can set
+`runtime.common.activatedProposals: [65, 89, 96]` to add these instructions while
+retaining the default proposal flags; supplied lists replace the defaults.
+This feature does not enable Blob transactions, KZG, message hashes or block
+Blob gas fields. EIPs 4844 and 7516 remain unsupported. Expectations come from
+java-tron v4.8.2.3 source; live Java differential validation is pending.
 
 ### Proposal 96 (Osaka)
 
@@ -275,7 +290,7 @@ This allows for both a standalone TVM instantiation with reasonable defaults as 
 
 The only supported execution profile is `Hardfork.Tron`. Capabilities are selected from `tronExecutionProfile` in `@tvmjs/common`; Ethereum block numbers, timestamps and hardfork names do not control TRON execution.
 
-Proposal 95/96 are supplied through `activatedProposals`. They retain their existing execution gates and do not imply complete java-tron Prague/Osaka support.
+Proposals 89/95/96 are supplied through `activatedProposals`. Proposal 89 controls the two zero-valued compatibility instructions. Proposal 96 selects the supported Osaka subset; these flags do not imply complete java-tron Cancun/Prague/Osaka support.
 
 ## Supported EIPs
 

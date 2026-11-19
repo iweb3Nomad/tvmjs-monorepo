@@ -64,6 +64,25 @@ describe('[Common]: TRON proposal gating state', () => {
     assert.deepEqual(c.activatedProposals(), [96])
   })
 
+  it.each([TronMainnet, TronNile, TronShasta])(
+    'preserves Proposal 89 independently through copies on $name',
+    (chain) => {
+      const baseline = new Common({ chain })
+      const common = new Common({ chain, activatedProposals: [89] })
+      for (const instance of [common, common.copy()]) {
+        assert.deepEqual(instance.activatedProposals(), [89])
+        assert.isTrue(instance.isActivatedProposal(89))
+        assert.isFalse(instance.isActivatedProposal(96))
+        assert.deepEqual(instance.eips(), baseline.eips())
+        assert.isFalse(instance.isActivatedEIP(4844))
+        assert.isFalse(instance.isActivatedEIP(7516))
+      }
+      assert.isTrue(common.isCompatibleWith(common.copy()))
+      assert.isFalse(common.isCompatibleWith(baseline))
+      assert.isFalse(baseline.isActivatedProposal(89))
+    },
+  )
+
   it('should activate proposals 95 and 96 together', () => {
     const c = new Common({ chain: TronMainnet, activatedProposals: [96, 95] })
     assert.isTrue(c.isActivatedProposal(95))
@@ -113,7 +132,7 @@ describe('[Common]: TRON proposal gating state', () => {
 
   it('should not alter EIPs, params or hardfork state when proposals are activated', () => {
     const base = new Common({ chain: TronMainnet })
-    const withProposals = new Common({ chain: TronMainnet, activatedProposals: [95, 96] })
+    const withProposals = new Common({ chain: TronMainnet, activatedProposals: [89, 95, 96] })
     assert.strictEqual(withProposals.hardfork(), base.hardfork())
     for (const eip of [1153, 2929, 2935, 4844, 5656, 7516, 7823, 7883, 7939, 7951]) {
       assert.strictEqual(
@@ -129,12 +148,13 @@ describe('[Common]: TRON proposal gating state', () => {
     )
     assert.isFalse(
       withProposals.isActivatedEIP(7939),
-      'Proposal 96 must not activate EIP-7939 until proposal behavior is wired',
+      'Proposal activation must not mutate the EIP list',
     )
   })
 
-  it('should register proposals 65/95/96 in tronProposalsDict', () => {
+  it('should register proposals 65/89/95/96 in tronProposalsDict', () => {
     assert.strictEqual(tronProposalsDict[65].name, 'ALLOW_HIGHER_LIMIT_FOR_MAX_CPU_TIME_OF_ONE_TX')
+    assert.strictEqual(tronProposalsDict[89].name, 'ALLOW_TVM_BLOB')
     assert.strictEqual(tronProposalsDict[95].name, 'ALLOW_TVM_PRAGUE')
     assert.strictEqual(tronProposalsDict[96].name, 'ALLOW_TVM_OSAKA')
   })

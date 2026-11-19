@@ -770,6 +770,21 @@ export const handlers: Map<number, OpHandler> = new Map([
       runState.stack.push(runState.interpreter.getBlockBaseFee())
     },
   ],
+  // 0x49: BLOBHASH (TRON Proposal 89, always zero)
+  [
+    0x49,
+    function (runState) {
+      runState.stack.pop()
+      runState.stack.push(BIGINT_0)
+    },
+  ],
+  // 0x4a: BLOBBASEFEE (TRON Proposal 89, always zero)
+  [
+    0x4a,
+    function (runState) {
+      runState.stack.push(BIGINT_0)
+    },
+  ],
   // 0x50 range - 'storage' and execution
   // 0x50: POP
   [

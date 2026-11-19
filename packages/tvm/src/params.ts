@@ -12,6 +12,9 @@ export const paramsTVM: ParamsDict = {
     modexpGquaddivisorGas: 20,
     // P96 selects CLZ even without an explicit EIP-7939 override.
     clzGas: 5,
+    // Proposal 89 compatibility instructions use java-tron's fixed tiers.
+    blobhashGas: 3,
+    blobbasefeeGas: 2,
     expByteGas: 10,
     balanceGas: 20,
     extcodesizeGas: 20,

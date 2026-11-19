@@ -50,6 +50,7 @@ The exported `tronExecutionProfile` lists the shared implementation groups expli
 - Baseline execution includes the existing TRON opcode set, transient storage, PUSH0, MCOPY and SELFDESTRUCT behavior.
 - `eips: [7939]` explicitly enables CLZ. `common.eips()` returns explicit selections; `common.isActivatedEIP(id)` includes baseline selections.
 - Unsupported capabilities, including Blob transactions, beacon roots, withdrawals and Ethereum consensus transitions, cannot be activated through `setEIPs()` or a custom hardfork.
+- Proposal 89 (`ALLOW_TVM_BLOB`) selects TVM's zero-valued BLOBHASH/BLOBBASEFEE instructions independently of Proposal 96. Enable it explicitly with `activatedProposals`; default selections are unchanged. This does not activate EIPs 4844/7516 or Ethereum Blob execution context.
 - Mainnet, Nile and Shasta default Proposal 65 on so direct TVM use matches their current memory-opcode Energy. Pass `activatedProposals: []` for execution before that proposal. Proposal flags do not mutate `isActivatedEIP()` or the selected EIP list. TVM uses Proposal 96 directly for CLZ, the Osaka MODEXP rules, P256VERIFY and signature input validation. VOTEWITNESS/resource operations remain unsupported, so this is a supported Osaka subset. Proposal 95 still has no execution integration.
 
 For the current mainnet rules used by `@tvmjs/client` in v1.2.0, use
@@ -129,6 +130,10 @@ console.log(common.hasConsensus()) // false
 ## Blob removal in v1.2.0
 
 Blob support has been physically removed from this development branch. EIPs 4844, 7516, 7594, 7691, 7892 and 7918 cannot be activated. This is a breaking API change across the following packages:
+
+v1.3.0 restores only TRON's two zero-valued compatibility instructions under
+Proposal 89. BLOBHASH costs 3 Energy and BLOBBASEFEE costs 2 Energy. The removed
+Ethereum transaction, block and message APIs below remain unavailable.
 
 | Package | Removed APIs and behavior |
 | --- | --- |

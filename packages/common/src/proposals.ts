@@ -17,6 +17,12 @@ export const tronProposalsDict: TronProposalsDict = Object.freeze({
    */
   65: Object.freeze({ name: 'ALLOW_HIGHER_LIMIT_FOR_MAX_CPU_TIME_OF_ONE_TX' }),
   /**
+   * Proposal 89: ALLOW_TVM_BLOB
+   * Scope: zero-valued BLOBHASH and BLOBBASEFEE compatibility instructions.
+   * Does not enable Ethereum Blob transactions or execution context.
+   */
+  89: Object.freeze({ name: 'ALLOW_TVM_BLOB' }),
+  /**
    * Proposal 95: ALLOW_TVM_PRAGUE
    * Scope: EIP-2935 (execution gate not wired in TVMJS yet)
    */

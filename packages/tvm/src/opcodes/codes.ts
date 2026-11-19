@@ -433,6 +433,13 @@ export function getOpcodesForHF(common: Common, customOpcodes?: CustomOpcode[]):
       opcodeBuilder = { ...opcodeBuilder, ...eipOps.opcodes }
     }
   }
+  if (common.isActivatedProposal(89)) {
+    opcodeBuilder = {
+      ...opcodeBuilder,
+      0x49: defaultOp('BLOBHASH'),
+      0x4a: defaultOp('BLOBBASEFEE'),
+    }
+  }
 
   for (const key in opcodeBuilder) {
     const opcode = Number(key)
