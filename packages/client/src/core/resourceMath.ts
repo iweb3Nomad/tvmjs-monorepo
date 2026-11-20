@@ -179,7 +179,7 @@ export function mergeResourceUsage(
 
 export function resourceGlobalLimit(
   balance: bigint,
-  totalLimit: number,
+  totalLimit: ResourceAmount,
   totalWeight: bigint,
   v2: boolean,
 ): bigint {

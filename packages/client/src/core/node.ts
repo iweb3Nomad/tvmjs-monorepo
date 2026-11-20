@@ -22,6 +22,7 @@ import { TRON_VM_GAS_PRICE } from '../chainParameters.ts'
 import { HD_PATH } from '../hdWallet.ts'
 import { INT64_MAX } from '../intBounds.ts'
 import { NodeLog } from '../logging.ts'
+import { adaptiveEnergyAverage, adaptiveEnergyLimit } from './adaptiveEnergy.ts'
 import { AssetRegistry } from './assets.ts'
 import { BlockStore, BlockStoreBlockchain, rawHeaderOf } from './blockStore.ts'
 import { Clock } from './clock.ts'
@@ -74,6 +75,7 @@ import type {
   NodeRuntimeOptions,
   ResolvedConfig,
 } from '../config.ts'
+import type { AdaptiveEnergyState } from './adaptiveEnergy.ts'
 import type { AssetInput, AssetMeta } from './assets.ts'
 import type { BlockRecord, TronTxRecord } from './blockStore.ts'
 import type { TransactionExecution } from './execution.ts'
@@ -497,6 +499,7 @@ export class NodeCore {
   /** whether the head block is the maintenance block for its interval */
   private maintenanceInProgress: boolean
   private blockHashHistory: { attempted: boolean; installed: boolean }
+  private adaptiveEnergy: AdaptiveEnergyState
   /** total TRX burned by fees, reported by getburntrx */
   burnedSun: bigint
   /** Stake 2.0 delegations, keyed (from, to, locked) */
@@ -575,6 +578,14 @@ export class NodeCore {
     this.blockHashHistory = {
       ...(source?.blockHashHistory ?? { attempted: false, installed: false }),
     }
+    this.adaptiveEnergy = {
+      ...(source?.adaptiveEnergy ?? {
+        currentLimit: BigInt(this.configState.chainParameters.totalEnergyCurrentLimit),
+        averageUsage: 0n,
+        averageSlot: 0n,
+        blockUsage: 0n,
+      }),
+    }
     this.generatedAccounts = structuredClone(source?.generatedAccounts ?? [])
     this.burnedSun = source?.burnedSun ?? 0n
     this.delegations = structuredClone(source?.delegations ?? new Map())
@@ -634,6 +645,9 @@ export class NodeCore {
     }
     if (base.isActivatedProposal(97) && !base.isForkVersionPassed('4.8.2')) {
       throw new TypeError('Proposal 97 requires java-tron forkVersion 4.8.2 or later')
+    }
+    if (configState.chainParameters.allowAdaptiveEnergy === 1 && !base.isForkVersionPassed('3.5')) {
+      throw new TypeError('Adaptive Energy requires java-tron forkVersion 3.5 or later')
     }
     const stateManager = new MerkleStateManager({ common: base })
 
@@ -1018,6 +1032,7 @@ export class NodeCore {
     const noBlock = new Error('No accepted transactions to produce a block')
     try {
       const block = await this.transact(async () => {
+        this.resetBlockEnergyUsage()
         await this.prepareBlockHashHistory(parent)
         const executed: Awaited<ReturnType<PendingTransaction['execute']>>[] = []
         for (const transaction of transactions) {
@@ -1029,6 +1044,7 @@ export class NodeCore {
           }
         }
         if (!allowEmpty && executed.length === 0) throw noBlock
+        this.updateAdaptiveEnergy(parent.timestampMs)
         const record = await this.sealBlock(
           executed.map((tx) => tx.record),
           transactionMerkleRoot(executed.map((tx) => tx.merkleLeaf)),
@@ -1066,6 +1082,69 @@ export class NodeCore {
     } finally {
       this.blockTimestampMs = undefined
     }
+  }
+
+  /** Current quota is chain state; the configuration remains a birth snapshot. */
+  get totalEnergyCurrentLimit(): ResourceAmount {
+    return compactResource(this.adaptiveEnergy.currentLimit)
+  }
+
+  get totalEnergyAverageUsage(): ResourceAmount {
+    return compactResource(this.adaptiveEnergy.averageUsage)
+  }
+
+  get totalEnergyTargetLimit(): bigint {
+    const params = this.configState.chainParameters
+    return (
+      BigInt(params.totalEnergyLimit) / (1440n * BigInt(params.adaptiveResourceLimitTargetRatio))
+    )
+  }
+
+  private putAdaptiveEnergy(state: AdaptiveEnergyState): void {
+    const before = this.adaptiveEnergy
+    this.recordUndo(() => {
+      this.adaptiveEnergy = before
+    })
+    this.adaptiveEnergy = state
+  }
+
+  private resetBlockEnergyUsage(): void {
+    if (this.configState.chainParameters.allowAdaptiveEnergy !== 1) return
+    this.putAdaptiveEnergy({ ...this.adaptiveEnergy, blockUsage: 0n })
+  }
+
+  private addBlockEnergyUsage(energy: bigint): void {
+    if (this.configState.chainParameters.allowAdaptiveEnergy !== 1) return
+    this.putAdaptiveEnergy({
+      ...this.adaptiveEnergy,
+      blockUsage: BigInt.asIntN(64, this.adaptiveEnergy.blockUsage + energy),
+    })
+  }
+
+  private updateAdaptiveEnergy(parentTimestampMs: number): void {
+    const params = this.configState.chainParameters
+    if (params.allowAdaptiveEnergy !== 1) return
+    const hardened = this.common.isActivatedProposal(97)
+    // Manager updates DynamicPropertiesStore's head timestamp only after this
+    // calculation, so EnergyProcessor observes the parent slot, even on empty blocks.
+    const slot = BigInt(Math.floor(parentTimestampMs / BLOCK_INTERVAL_MS))
+    const previous = this.adaptiveEnergy
+    const averageUsage = adaptiveEnergyAverage(
+      previous.averageUsage,
+      previous.blockUsage,
+      previous.averageSlot,
+      slot,
+      hardened,
+    )
+    const currentLimit = adaptiveEnergyLimit(
+      previous.currentLimit,
+      BigInt(params.totalEnergyLimit),
+      averageUsage,
+      this.totalEnergyTargetLimit,
+      BigInt(params.adaptiveResourceLimitMultiplier),
+      hardened,
+    )
+    this.putAdaptiveEnergy({ ...previous, averageUsage, averageSlot: slot, currentLimit })
   }
 
   /**
@@ -1325,6 +1404,11 @@ export class NodeCore {
       this.chargeStakedEnergy(params.caller, energyFromStake)
     }
     let energyFeeSun = (callerUsed - energyFromStake) * energyFee
+    // useEnergy accounts for staked/origin Energy. From 3.6.5 ReceiptCapsule
+    // adds the fee-funded remainder as well, including failed VM executions.
+    if (this.common.isForkVersionPassed('3.6.5')) {
+      this.addBlockEnergyUsage(callerUsed - energyFromStake)
+    }
     const sender = await this.stateManager.getAccount(params.caller)
     if (sender === undefined) {
       energyFeeSun = 0n
@@ -2505,7 +2589,7 @@ export class NodeCore {
               weight: this.totalNetWeightTrx,
             }
           : {
-              limit: this.configState.chainParameters.totalEnergyCurrentLimit,
+              limit: Number(this.totalEnergyCurrentLimit),
               weight: this.totalEnergyWeightTrx,
             }
       const maxUsage =
@@ -2762,15 +2846,11 @@ export class NodeCore {
       (record?.acquired?.energy ?? 0n) +
       (record?.frozenLegacy?.energy?.amount ?? 0n) +
       (record?.acquiredLegacy?.energy ?? 0n)
-    return this.gridShare(
-      weightSun,
-      this.configState.chainParameters.totalEnergyCurrentLimit,
-      this.totalEnergyWeightTrx,
-    )
+    return this.gridShare(weightSun, this.totalEnergyCurrentLimit, this.totalEnergyWeightTrx)
   }
 
   /** weight × grid/total, in the double arithmetic the quota is defined in */
-  private gridShare(weightSun: bigint, totalLimit: number, totalWeightTrx: bigint): bigint {
+  private gridShare(weightSun: bigint, totalLimit: ResourceAmount, totalWeightTrx: bigint): bigint {
     if (this.common.isActivatedProposal(97)) {
       return resourceGlobalLimit(
         weightSun,
@@ -2781,7 +2861,7 @@ export class NodeCore {
     }
     if (totalWeightTrx <= 0n) return 0n
     const weight = Number(weightSun) / 1e6
-    return BigInt(Math.trunc(weight * (totalLimit / Number(totalWeightTrx))))
+    return BigInt(Math.trunc(weight * (Number(totalLimit) / Number(totalWeightTrx))))
   }
 
   /** staked bandwidth used right now, decayed */
@@ -2898,6 +2978,7 @@ export class NodeCore {
         lastMs: now,
       }
     // Billing stamps both resource contributors, including a zero staked share.
+    this.addBlockEnergyUsage(units)
     this.noteOperation(address)
     this.noteEnergyTime(address)
   }

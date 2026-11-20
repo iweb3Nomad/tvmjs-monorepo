@@ -224,12 +224,44 @@ Valid intermediate products can exceed int64; the conversions checked by
 Java's `longValueExact` reject results outside int64 and roll back the write.
 Program resource-usage fields return `number` within the safe integer range
 and `bigint` above it. HTTP returns exact JSON numeric literals in both cases.
-P97-off arithmetic is retained. Unsupported VM resource/voting instructions
-and adaptive global Energy-limit processing are outside this integration.
+P97-off arithmetic is retained. VM resource/voting instructions remain unsupported.
 The arithmetic layer matches 25 captured cases from the fixed v4.8.2.3 Java
 ResourceProcessor/EnergyProcessor/AccountCapsule in Docker, replayed offline
 with input and provenance checks. This does not validate full transactions,
 wallet receipts or FullNode behavior; those differential checks remain pending.
+
+### Adaptive global Energy limit
+
+Set `chainParameters.allowAdaptiveEnergy: 1` to adjust the global Energy quota
+after each produced block. This is independent of P97; adaptation is off by
+default and requires `forkVersion >= '3.5'`. P97 chooses exact conversion and
+overflow checks for its arithmetic. Historical configurations without P97
+retain the Java long wrap behavior.
+
+| Chain parameter | Default and meaning |
+| --- | --- |
+| `totalEnergyLimit` | Base/minimum quota; defaults to the configured `totalEnergyCurrentLimit`, or 180,000,000,000. |
+| `totalEnergyCurrentLimit` | Initial quota; defaults to the configured base when only the base is supplied. |
+| `adaptiveResourceLimitTargetRatio` | 10, in public proposal units (1–1000). Target usage is `base / (1440 × ratio)`. |
+| `adaptiveResourceLimitMultiplier` | 1000 (1–10,000). Maximum quota is `base × multiplier`. |
+
+Before transactions, the block usage counter resets. After transactions, the
+client updates the one-minute usage average at the parent block's slot, as
+java-tron's Manager/EnergyProcessor do before updating the head timestamp.
+Usage above the target contracts the quota by `99/100`; otherwise it expands
+by `1000/999`. The result is bounded by the base and maximum and takes effect
+for subsequent transactions. Empty blocks also update the average and quota.
+Staked and origin-subsidized Energy count toward usage; from fork 3.6.5,
+fee-funded Energy counts as well, including failed VM executions.
+
+Current quota and average usage are chain state, exposed by wallet queries.
+`node.config` remains the startup configuration. Failed blocks restore all
+statistics and quota changes; pending execution and trace replay stay isolated.
+Large quotas retain bigint precision in program replies and exact JSON numbers
+over HTTP. Constant calls and estimates leave adaptation unchanged. This is
+independent of the unsupported per-contract Dynamic Energy penalty mechanism.
+Thirty captured Java cases verify the adaptive arithmetic in both P97 modes;
+full wallet/block differential validation remains pending.
 
 ## Implemented functionality
 

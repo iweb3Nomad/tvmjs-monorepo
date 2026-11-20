@@ -144,7 +144,7 @@ function usageAsSun(node: NodeCore, usage: number | bigint, resource: Delegatabl
     resource === 'BANDWIDTH'
       ? { limit: node.config.chainParameters.totalNetLimit, weight: node.totalNetWeightTrx }
       : {
-          limit: node.config.chainParameters.totalEnergyCurrentLimit,
+          limit: Number(node.totalEnergyCurrentLimit),
           weight: node.totalEnergyWeightTrx,
         }
   if (totals.weight === 0n || usage <= 0) return 0n

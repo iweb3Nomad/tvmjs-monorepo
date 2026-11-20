@@ -157,7 +157,7 @@ export interface AccountNet {
 export interface AccountResources extends AccountNet {
   EnergyUsed?: number | bigint
   EnergyLimit?: bigint
-  TotalEnergyLimit?: number
+  TotalEnergyLimit?: number | bigint
   TotalEnergyWeight?: bigint
   tronPowerLimit?: bigint
   TotalTronPowerWeight?: bigint

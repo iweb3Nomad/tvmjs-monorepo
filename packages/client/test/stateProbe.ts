@@ -40,6 +40,7 @@ export interface StateProbe {
   stakeWeights: string
   burnedSun: string
   blockHashHistory: string
+  adaptiveEnergy: string
 }
 
 /** JSON with sorted keys and stringified bigints: content, not identity */
@@ -80,5 +81,6 @@ export async function probeState(node: TronNode): Promise<StateProbe> {
     stakeWeights: `${core.totalNetWeightTrx}/${core.totalEnergyWeightTrx}`,
     burnedSun: core.burnedSun.toString(),
     blockHashHistory: canonical(core['blockHashHistory']),
+    adaptiveEnergy: canonical(core['adaptiveEnergy']),
   }
 }

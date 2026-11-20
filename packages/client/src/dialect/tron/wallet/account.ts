@@ -156,7 +156,7 @@ export function registerAccountHandlers(registry: Registry): void {
         : {}),
       ...(energyUsed > 0 ? { EnergyUsed: energyUsed } : {}),
       ...(energyLimit !== 0n ? { EnergyLimit: energyLimit } : {}),
-      TotalEnergyLimit: node.config.chainParameters.totalEnergyCurrentLimit,
+      TotalEnergyLimit: node.totalEnergyCurrentLimit,
       ...(node.totalEnergyWeightTrx !== 0n ? { TotalEnergyWeight: node.totalEnergyWeightTrx } : {}),
     }
   })

@@ -1,6 +1,7 @@
 import os from 'node:os'
 import v8 from 'node:v8'
 
+import { compactResource } from '../../../core/resourceMath.ts'
 import { WITNESS_ADDRESS } from '../../../core/witness.ts'
 import { isVisible } from '../address.ts'
 import { Float } from '../proto.ts'
@@ -170,7 +171,7 @@ export function registerNodeInfoHandlers(registry: Registry): void {
         minTimeRatio: new Float(0),
         maxTimeRatio: new Float(5),
         allowCreationOfContracts: 1,
-        allowAdaptiveEnergy: 0,
+        allowAdaptiveEnergy: node.config.chainParameters.allowAdaptiveEnergy,
       },
       machineInfo: machineInfo(),
       cheatWitnessInfoMap: {},
@@ -223,16 +224,16 @@ export function registerNodeInfoHandlers(registry: Registry): void {
         { key: 'getAllowUpdateAccountName', value: params.allowUpdateAccountName },
         { key: 'getAllowSameTokenName', value: params.allowSameTokenName },
         { key: 'getAllowDelegateResource', value: params.allowDelegateResource },
-        { key: 'getTotalEnergyLimit', value: params.totalEnergyCurrentLimit },
+        { key: 'getTotalEnergyLimit', value: params.totalEnergyLimit },
         { key: 'getAllowTvmTransferTrc10', value: 1 },
-        { key: 'getTotalEnergyCurrentLimit', value: params.totalEnergyCurrentLimit },
+        { key: 'getTotalEnergyCurrentLimit', value: node.totalEnergyCurrentLimit },
         { key: 'getAllowMultiSign', value: params.allowMultiSign },
-        { key: 'getAllowAdaptiveEnergy', value: 0 },
+        { key: 'getAllowAdaptiveEnergy', value: params.allowAdaptiveEnergy },
         {
           key: 'getTotalEnergyTargetLimit',
-          value: Math.floor(params.totalEnergyCurrentLimit / 14400),
+          value: compactResource(node.totalEnergyTargetLimit),
         },
-        { key: 'getTotalEnergyAverageUsage', value: 0 },
+        { key: 'getTotalEnergyAverageUsage', value: node.totalEnergyAverageUsage },
         { key: 'getUpdateAccountPermissionFee', value: params.updateAccountPermissionFee },
         { key: 'getMultiSignFee', value: params.multiSignFee },
         { key: 'getAllowAccountStateRoot', value: 0 },
@@ -242,8 +243,14 @@ export function registerNodeInfoHandlers(registry: Registry): void {
         { key: 'getAllowTvmIstanbul', value: 1 },
         { key: 'getAllowShieldedTRC20Transaction', value: 1 },
         { key: 'getForbidTransferToContract', value: params.forbidTransferToContract },
-        { key: 'getAdaptiveResourceLimitTargetRatio', value: 10 },
-        { key: 'getAdaptiveResourceLimitMultiplier', value: 1000 },
+        {
+          key: 'getAdaptiveResourceLimitTargetRatio',
+          value: params.adaptiveResourceLimitTargetRatio,
+        },
+        {
+          key: 'getAdaptiveResourceLimitMultiplier',
+          value: params.adaptiveResourceLimitMultiplier,
+        },
         { key: 'getChangeDelegation', value: params.allowChangeDelegation },
         { key: 'getWitness127PayPerBlock', value: params.witness127PayPerBlock },
         { key: 'getAllowMarketTransaction', value: 0 },

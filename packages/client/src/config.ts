@@ -92,6 +92,13 @@ export interface ChainParameters {
   /** chain-wide daily bandwidth points (getTotalNetLimit) */
   totalNetLimit: number
   totalEnergyCurrentLimit: number
+  /** Initial base/minimum daily Energy limit; defaults to totalEnergyCurrentLimit. */
+  totalEnergyLimit: number
+  /** Enable block-level adaptive global Energy quotas. */
+  allowAdaptiveEnergy: number
+  /** Public proposal units; the stored ratio is this value × 1440. */
+  adaptiveResourceLimitTargetRatio: number
+  adaptiveResourceLimitMultiplier: number
   maintenanceTimeIntervalMs: number
   /** days an unstake waits before it can be withdrawn (getUnfreezeDelayDays) */
   unfreezeDelayDays: number
@@ -135,6 +142,10 @@ const DEFAULT_CHAIN_PARAMETERS: ChainParameters = requestKeyed({
   freeNetLimit: 600,
   totalNetLimit: 43_200_000_000,
   totalEnergyCurrentLimit: 180_000_000_000,
+  totalEnergyLimit: 180_000_000_000,
+  allowAdaptiveEnergy: 0,
+  adaptiveResourceLimitTargetRatio: 10,
+  adaptiveResourceLimitMultiplier: 1000,
   maintenanceTimeIntervalMs: 21_600_000, // 6h, mainnet value
   unfreezeDelayDays: 14,
   checkFrozenTime: 1,
@@ -481,7 +492,18 @@ export function resolveConfig(input: ClientConfig = {}): ResolvedConfig {
   return {
     mnemonic,
     accounts: initial.accounts ?? [],
-    chainParameters: { ...DEFAULT_CHAIN_PARAMETERS, ...initial.chainParameters },
+    chainParameters: {
+      ...DEFAULT_CHAIN_PARAMETERS,
+      ...initial.chainParameters,
+      totalEnergyLimit:
+        initial.chainParameters?.totalEnergyLimit ??
+        initial.chainParameters?.totalEnergyCurrentLimit ??
+        DEFAULT_CHAIN_PARAMETERS.totalEnergyLimit,
+      totalEnergyCurrentLimit:
+        initial.chainParameters?.totalEnergyCurrentLimit ??
+        initial.chainParameters?.totalEnergyLimit ??
+        DEFAULT_CHAIN_PARAMETERS.totalEnergyCurrentLimit,
+    },
     runtime: resolveRuntime(runtime),
   }
 }
