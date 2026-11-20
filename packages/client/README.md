@@ -171,7 +171,7 @@ In a program, add optional `runtime` settings alongside the initial-state proper
 fork-gated execution checks; it does not change this reference-version label.
 The admin routes and HTTP `Server` header report the installed TVMJS version.
 
-`wallet/getchainparameters` reports P65, P89 and P96 from their execution
+`wallet/getchainparameters` reports P65, P89, P95 and P96 from their execution
 proposal selections. Lists replace the defaults, so enabling Blob compatibility
 instructions alongside the default gates uses `[65, 89, 96]`.
 `getAllowOptimizeTvmStorage` is fixed at `1` for this local profile's full-slot
@@ -179,6 +179,35 @@ logical storage addressing. P99-off legacy aliases, Java storage-row formats
 and old-row migration are unsupported; the parameter does not imply matching
 Java state roots. P99-on differential validation is still pending. Proposal 102
 belongs to a later reference release and is not reported by this baseline.
+
+### Proposal 95 block hash history
+
+Enable P95 explicitly with `runtime.common.activatedProposals: [65, 95, 96]`
+to retain the default P65/P96 gates. It requires `forkVersion >= '4.8.2'`;
+the TRON profile already supports the runtime's PUSH0 instruction.
+
+The client installs java-tron v4.8.2.3's 83-byte `BlockHashHistory` runtime at
+`410000f90827f1c53a10cb7a02335b175320002935` before the first produced block's
+transactions. Each block writes its parent TRON block ID to slot
+`(blockNum - 1) % 8191` before running transactions. Contracts can STATICCALL
+that address with a single 32-byte block number to read up to 8191 prior
+blocks. The current block, future blocks, older heights and calldata of any
+other length revert. Activation does not backfill earlier blocks and does
+not create a deployment transaction or charge Energy for the system write.
+
+Installation and parent-hash writes share the block's rollback scope. Code
+or contract metadata already at the address skips installation once; the
+client then leaves that foreign storage alone. An ordinary account already
+there keeps its balances, assets and permissions while its acquired
+delegated resources are cleared as it becomes a contract.
+
+This local node projects startup activation into its first produced block;
+governance and maintenance-time proposal changes remain unsupported. Pending
+admission runs without the next block's system write. Direct Common/TVM/VM
+construction does not install this contract. P95 does not enable Ethereum
+EIP-2935/7709 or extend BLOCKHASH beyond its existing 256-block window.
+Validation currently uses fixed Java source expectations; live Java
+differential checks are pending.
 
 ## Implemented functionality
 

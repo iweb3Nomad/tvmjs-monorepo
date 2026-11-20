@@ -7,6 +7,7 @@ import { paramsTVM } from '@tvmjs/tvm'
 import {
   Account,
   EthereumJSErrorWithoutCode,
+  bigIntToBytes,
   bytesToBigInt,
   bytesToHex,
   createAddressFromString,
@@ -25,6 +26,13 @@ import { AssetRegistry } from './assets.ts'
 import { BlockStore, BlockStoreBlockchain, rawHeaderOf } from './blockStore.ts'
 import { Clock } from './clock.ts'
 import { executeTransaction } from './execution.ts'
+import {
+  HISTORY_DEPLOYER_ADDRESS,
+  HISTORY_SERVE_WINDOW,
+  HISTORY_STORAGE_ADDRESS,
+  HISTORY_STORAGE_CODE,
+  HISTORY_STORAGE_NAME,
+} from './historyBlockHash.ts'
 import {
   BlockTimeChangeError,
   DuplicateTransactionError,
@@ -478,6 +486,7 @@ export class NodeCore {
   private readonly witnesses: Map<string, WitnessRecord>
   /** whether the head block is the maintenance block for its interval */
   private maintenanceInProgress: boolean
+  private blockHashHistory: { attempted: boolean; installed: boolean }
   /** total TRX burned by fees, reported by getburntrx */
   burnedSun: bigint
   /** Stake 2.0 delegations, keyed (from, to, locked) */
@@ -553,6 +562,9 @@ export class NodeCore {
         ]),
     )
     this.maintenanceInProgress = source?.maintenanceInProgress ?? false
+    this.blockHashHistory = {
+      ...(source?.blockHashHistory ?? { attempted: false, installed: false }),
+    }
     this.generatedAccounts = structuredClone(source?.generatedAccounts ?? [])
     this.burnedSun = source?.burnedSun ?? 0n
     this.delegations = structuredClone(source?.delegations ?? new Map())
@@ -607,6 +619,9 @@ export class NodeCore {
     const configState = resolveConfig(config)
     const commonOptions = { ...configState.runtime.common, hardfork: Hardfork.Tron }
     const base = new Common({ chain: TronMainnet, ...commonOptions })
+    if (base.isActivatedProposal(95) && !base.isForkVersionPassed('4.8.2')) {
+      throw new TypeError('Proposal 95 requires java-tron forkVersion 4.8.2 or later')
+    }
     const stateManager = new MerkleStateManager({ common: base })
 
     const blackhole = createAddressFromString(BLACKHOLE_ADDRESS)
@@ -679,8 +694,7 @@ export class NodeCore {
     // block production starts at once: a head sitting at
     // genesis would print no number at all (0 is a proto3 default), and
     // ref-block derivation reads that number
-    const firstBlock = await node.sealBlock([])
-    node.log.committed(firstBlock)
+    await node.produceBlock([])
     return node
   }
 
@@ -988,8 +1002,10 @@ export class NodeCore {
     requireInteger(timestampMs, 'block time')
     this.blockTimestampMs = timestampMs
     const rejected: { txid: string; error: unknown }[] = []
+    const noBlock = new Error('No accepted transactions to produce a block')
     try {
       const block = await this.transact(async () => {
+        await this.prepareBlockHashHistory(parent)
         const executed: Awaited<ReturnType<PendingTransaction['execute']>>[] = []
         for (const transaction of transactions) {
           try {
@@ -999,7 +1015,7 @@ export class NodeCore {
             rejected.push({ txid: transaction.txid, error })
           }
         }
-        if (!allowEmpty && executed.length === 0) return this.head()
+        if (!allowEmpty && executed.length === 0) throw noBlock
         const record = await this.sealBlock(
           executed.map((tx) => tx.record),
           transactionMerkleRoot(executed.map((tx) => tx.merkleLeaf)),
@@ -1015,6 +1031,9 @@ export class NodeCore {
         const now = this.clock.nowMs()
         if (timestampMs > now) this.clock.advanceMs(timestampMs - now)
         return record
+      }).catch((error: unknown) => {
+        if (error === noBlock) return this.head()
+        throw error
       })
       // Remove accepted and rejected candidates only after the block commits.
       // An unexpected failure leaves the queue intact for a retry.
@@ -1034,6 +1053,58 @@ export class NodeCore {
     } finally {
       this.blockTimestampMs = undefined
     }
+  }
+
+  /**
+   * Project startup P95 activation into the first produced block. Governance
+   * changes at maintenance time are not modeled by this local node. Installation
+   * and the parent-hash write share the enclosing block's rollback journal.
+   */
+  private async prepareBlockHashHistory(parent: BlockRecord): Promise<void> {
+    if (!this.common.isActivatedProposal(95)) return
+    const address = HISTORY_STORAGE_ADDRESS
+    if (!this.blockHashHistory.attempted) {
+      const before = this.blockHashHistory
+      this.recordUndo(() => {
+        this.blockHashHistory = before
+      })
+      this.blockHashHistory = { attempted: true, installed: false }
+      const code = await this.stateManager.getCode(address)
+      if (code.length === 0 && this.getContractMeta(address) === undefined) {
+        const account = (await this.stateManager.getAccount(address)) ?? new Account()
+        await this.stateManager.putAccount(address, account)
+        await this.stateManager.putCode(address, HISTORY_STORAGE_CODE)
+        this.registerContract(address, {
+          name: HISTORY_STORAGE_NAME,
+          originAddress: HISTORY_DEPLOYER_ADDRESS,
+          bytecode: '',
+          consumeUserResourcePercent: 100,
+          originEnergyLimit: 0,
+          version: 0,
+        })
+        const record = this.recordFor(address)
+        record.accountType = 'Contract'
+        // AccountCapsule.clearDelegatedResource clears only acquired balances;
+        // it preserves balances, assets, permissions and existing delegations.
+        record.acquired = { bandwidth: 0n, energy: 0n }
+        record.acquiredLegacy = { bandwidth: 0n, energy: 0n }
+        this.blockHashHistory = { attempted: true, installed: true }
+      }
+    }
+    if (!this.blockHashHistory.installed) return
+    const key = setLengthLeft(bigIntToBytes(parent.number % HISTORY_SERVE_WINDOW), 32)
+    await this.stateManager.putStorage(address, key, hexToBytes(`0x${parent.blockID}`))
+    // Keep the development storage index in the same block journal as the write.
+    const accountKey = addressKey(address)
+    const slots = this.storageSlots.get(accountKey)
+    const slotKey = bytesToHex(key)
+    const previous = slots?.get(slotKey)
+    this.recordUndo(() => {
+      if (slots === undefined) this.storageSlots.delete(accountKey)
+      else if (previous === undefined) slots.delete(slotKey)
+      else slots.set(slotKey, previous)
+    })
+    this.noteStorageSlot(address, key)
   }
 
   /**

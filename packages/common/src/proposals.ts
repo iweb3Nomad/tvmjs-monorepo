@@ -24,7 +24,8 @@ export const tronProposalsDict: TronProposalsDict = Object.freeze({
   89: Object.freeze({ name: 'ALLOW_TVM_BLOB' }),
   /**
    * Proposal 95: ALLOW_TVM_PRAGUE
-   * Scope: EIP-2935 (execution gate not wired in TVMJS yet)
+   * Scope: TIP-2935 BlockHashHistory installation and block writes in client.
+   * Does not activate EIP-2935/7709 or change the BLOCKHASH instruction.
    */
   95: Object.freeze({ name: 'ALLOW_TVM_PRAGUE' }),
   /**

@@ -39,6 +39,7 @@ export interface StateProbe {
   /** chain-wide staked weights, net/energy in TRX */
   stakeWeights: string
   burnedSun: string
+  blockHashHistory: string
 }
 
 /** JSON with sorted keys and stringified bigints: content, not identity */
@@ -78,5 +79,6 @@ export async function probeState(node: TronNode): Promise<StateProbe> {
     legacyDelegationPairs: core.legacyDelegationPairKeys().join(','),
     stakeWeights: `${core.totalNetWeightTrx}/${core.totalEnergyWeightTrx}`,
     burnedSun: core.burnedSun.toString(),
+    blockHashHistory: canonical(core['blockHashHistory']),
   }
 }
