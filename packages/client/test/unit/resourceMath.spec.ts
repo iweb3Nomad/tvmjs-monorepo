@@ -1,0 +1,133 @@
+import { assert, describe, it } from 'vitest'
+
+import {
+  increaseFixedResource,
+  increaseResource,
+  mergeResourceUsage,
+  recoverResource,
+  resourceDoubleToLong,
+  resourceGlobalLimit,
+} from '../../src/core/resourceMath.ts'
+import { INT64_MAX } from '../../src/intBounds.ts'
+
+// Source-derived expectations from ResourceProcessor and
+// ResourceProcessorHardenTest at java-tron 5c449a18. Not captured Java results.
+describe('P97 resource arithmetic', () => {
+  const now = 3_000_000_000
+
+  it('retains normal fixed-window results and decays by slots', () => {
+    const state = { usage: 279, lastMs: now }
+    assert.strictEqual(increaseFixedResource({ ...state, usage: 0 }, 279, now), 279)
+    assert.strictEqual(recoverResource(state, now + 2_999), 279n)
+    assert.strictEqual(recoverResource(state, now + 180_000), 278n)
+    assert.strictEqual(increaseFixedResource(state, 279, now + 180_000), 557)
+    assert.strictEqual(recoverResource(state, now + 86_400_000), 0n)
+  })
+
+  it('allows products outside int64 when the converted averages and result fit', () => {
+    assert.strictEqual(
+      increaseFixedResource({ usage: 300_000_000_000, lastMs: now }, 100, now + 15_000),
+      299_947_916_766,
+    )
+    // The decay stays double, including its rounding, even with P97 on.
+    assert.strictEqual(
+      increaseFixedResource({ usage: 92_233_720_368_547_758n, lastMs: now }, 100, now + 15_000),
+      92_217_707_569_872_761n,
+    )
+  })
+
+  it('checks average conversion before recovery, even after the old usage expires', () => {
+    for (const time of [now + 15_000, now + 86_400_000]) {
+      assert.throws(
+        () => increaseFixedResource({ usage: INT64_MAX / 10n, lastMs: now }, 1, time),
+        /exceeds int64/,
+      )
+    }
+    assert.throws(
+      () => increaseFixedResource({ usage: 0, lastMs: now }, INT64_MAX, now),
+      /exceeds int64/,
+    )
+    assert.throws(
+      () => recoverResource({ usage: Number.MAX_SAFE_INTEGER + 1, lastMs: now }, now),
+      /exact integer/,
+    )
+  })
+
+  it('keeps long wrap in the sum of two individually representable averages', () => {
+    // Each average is 6.944e18 and fits. Java's unchecked += then wraps.
+    assert.strictEqual(
+      increaseFixedResource(
+        { usage: 200_000_000_000_000_000n, lastMs: now },
+        200_000_000_000_000_000n,
+        now,
+      ),
+      -131_266_229_322_835_086n,
+    )
+  })
+
+  it('distinguishes integer V1 weights from fractional V2 weights', () => {
+    assert.strictEqual(resourceGlobalLimit(500_000n, 1_000, 1n, false), 0n)
+    assert.strictEqual(resourceGlobalLimit(500_000n, 1_000, 1n, true), 500n)
+    assert.strictEqual(resourceGlobalLimit(1_999_999n, 1_000, 3n, false), 333n)
+    assert.strictEqual(resourceGlobalLimit(1_999_999n, 1_000, 3n, true), 666n)
+    assert.strictEqual(
+      resourceGlobalLimit(1_000_001n, Number.MAX_SAFE_INTEGER, 1n, true),
+      9_007_208_261_940_245n,
+    )
+    assert.strictEqual(resourceGlobalLimit(1_000_000n, 100, 0n, true), 0n)
+    assert.throws(
+      () => resourceGlobalLimit(INT64_MAX, Number.MAX_SAFE_INTEGER, 1n, true),
+      /exceeds int64/,
+    )
+  })
+
+  it.each([false, true])('resizes and merges account windows, optimized=%s', (optimized) => {
+    const recovered = increaseResource(
+      { usage: 1_000, lastMs: now },
+      0,
+      now + 43_200_000,
+      true,
+      optimized,
+    )
+    assert.strictEqual(recovered.usage, 500)
+    assert.strictEqual(recovered.windowSize, optimized ? 14_400_000 : 14_400)
+    const charged = increaseResource(recovered, 100, recovered.lastMs, true, optimized)
+    assert.strictEqual(charged.usage, 600)
+    assert.strictEqual(charged.windowSize, optimized ? 16_800_000 : 16_800)
+    assert.strictEqual(recoverResource(charged, charged.lastMs + 50_400_000), 0n)
+    const merged = mergeResourceUsage(
+      {
+        usage: 100,
+        lastMs: now,
+        windowSize: optimized ? 10_000_000 : 10_000,
+        windowOptimized: optimized,
+      },
+      {
+        usage: 2_000,
+        lastMs: now,
+        windowSize: optimized ? 20_000_000 : 20_000,
+        windowOptimized: optimized,
+      },
+      200,
+      now,
+      optimized,
+    )
+    assert.strictEqual(merged.usage, 300)
+    assert.strictEqual(merged.windowSize, optimized ? 16_666_667 : 16_666)
+  })
+
+  it('uses Java double-to-long narrowing at retained floating-point boundaries', () => {
+    assert.strictEqual(resourceDoubleToLong(Number.POSITIVE_INFINITY), INT64_MAX)
+    assert.strictEqual(resourceDoubleToLong(Number.NaN), 0n)
+    assert.strictEqual(resourceDoubleToLong(123.9), 123n)
+    assert.strictEqual(resourceDoubleToLong(-123.9), -123n)
+  })
+
+  it('converts recovered usage back to long before charging without unfreeze delay', () => {
+    const old = { usage: 1, lastMs: now }
+    // After 1000 slots the fractional average rounds down to zero usage.
+    // A combined conversion would incorrectly retain it as a 101st unit.
+    assert.strictEqual(increaseResource(old, 100, now + 3_000_000, false, false).usage, 100)
+    assert.strictEqual(increaseFixedResource(old, 100, now + 3_000_000), 101)
+  })
+})

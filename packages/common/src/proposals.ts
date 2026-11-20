@@ -35,4 +35,10 @@ export const tronProposalsDict: TronProposalsDict = Object.freeze({
    * on this proposal. VOTEWITNESS and resource opcodes remain unsupported.
    */
   96: Object.freeze({ name: 'ALLOW_TVM_OSAKA' }),
+  /**
+   * Proposal 97: exact resource conversion, quotas and recovery-window math.
+   * The client applies it to supported wallet resource operations; it does
+   * not enable TVM's unsupported resource/voting opcodes.
+   */
+  97: Object.freeze({ name: 'ALLOW_HARDEN_RESOURCE_CALCULATION' }),
 })

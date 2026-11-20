@@ -292,7 +292,10 @@ export function registerNodeInfoHandlers(registry: Registry): void {
           value: node.runtime.common.activatedProposals.includes(96) ? 1 : 0,
         },
         { key: 'getAllowTvmPrague', value: node.common.isActivatedProposal(95) ? 1 : 0 },
-        { key: 'getAllowHardenResourceCalculation', value: 0 },
+        {
+          key: 'getAllowHardenResourceCalculation',
+          value: node.common.isActivatedProposal(97) ? 1 : 0,
+        },
         { key: 'getAllowHardenExchangeCalculation', value: 0 },
         // This local profile always uses independent full-slot storage keys.
         // P99-off legacy row aliases and old-row migration are unsupported.

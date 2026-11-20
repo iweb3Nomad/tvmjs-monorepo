@@ -219,6 +219,8 @@ describe('chain parameters and node info', () => {
     { activatedProposals: [65, 96] },
     { activatedProposals: [89] },
     { activatedProposals: [65, 89, 96] },
+    { activatedProposals: [97] },
+    { activatedProposals: [65, 95, 96, 97] },
   ])(
     'reports implemented gates from the execution proposals: $activatedProposals',
     async ({ activatedProposals }) => {
@@ -240,6 +242,13 @@ describe('chain parameters and node info', () => {
         activatedProposals.includes(65) ? 1 : 0,
       )
       assert.strictEqual(Number(blob?.value ?? 0), activatedProposals.includes(89) ? 1 : 0)
+      assert.strictEqual(
+        Number(
+          reply.chainParameter.find((entry) => entry.key === 'getAllowHardenResourceCalculation')
+            ?.value ?? 0,
+        ),
+        activatedProposals.includes(97) ? 1 : 0,
+      )
       assert.strictEqual(Number(storage?.value), 1)
     },
   )

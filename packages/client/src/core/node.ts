@@ -38,6 +38,15 @@ import {
   DuplicateTransactionError,
   TransactionRejectedError,
 } from './mining.ts'
+import {
+  compactResource,
+  increaseFixedResource,
+  increaseResource,
+  mergeResourceUsage,
+  recoverResource,
+  resourceDoubleToLong,
+  resourceGlobalLimit,
+} from './resourceMath.ts'
 import { rawHeaderHash, transactionMerkleRoot } from './tronBlock.ts'
 import { MAX_BLOCK_TIME_SECONDS, MAX_MINE_BLOCKS, requireInteger } from './validation.ts'
 import {
@@ -69,6 +78,7 @@ import type { AssetInput, AssetMeta } from './assets.ts'
 import type { BlockRecord, TronTxRecord } from './blockStore.ts'
 import type { TransactionExecution } from './execution.ts'
 import type { PendingTransaction } from './mining.ts'
+import type { ResourceAmount, ResourceState, ResourceWindow } from './resourceMath.ts'
 
 const BLOCK_GAS_LIMIT = 1_000_000_000_000n
 /** the low 160 bits an address word carries */
@@ -362,9 +372,9 @@ const DEFAULT_DELEGATE_LOCK_BLOCKS = 86_400
  */
 interface AccountRecord {
   /** free-bandwidth usage and the point it was last charged */
-  bandwidth?: { usedBytes: number; lastMs: number }
+  bandwidth?: { usedBytes: ResourceAmount; lastMs: number }
   /** per-asset free-bandwidth usage this holder has drawn, by asset id */
-  assetNet?: Record<number, { usedBytes: number; lastMs: number }>
+  assetNet?: Record<number, { usedBytes: ResourceAmount; lastMs: number }>
   /** head-block time the resource layer last billed this account */
   operationAt?: number
   /** the block whose flush first wrote this account to the root store */
@@ -404,9 +414,9 @@ interface AccountRecord {
   /** Stake 1.0: sun other accounts delegated here */
   acquiredLegacy?: StakePair
   /** staked-bandwidth usage and the point it was last charged */
-  stakedNet?: { usedBytes: number; lastMs: number }
+  stakedNet?: { usedBytes: ResourceAmount; lastMs: number } & ResourceWindow
   /** staked-energy usage and the point it was last charged */
-  energyLedger?: { used: number; lastMs: number }
+  energyLedger?: { used: ResourceAmount; lastMs: number } & ResourceWindow
 }
 
 export type BandwidthOutcome =
@@ -621,6 +631,9 @@ export class NodeCore {
     const base = new Common({ chain: TronMainnet, ...commonOptions })
     if (base.isActivatedProposal(95) && !base.isForkVersionPassed('4.8.2')) {
       throw new TypeError('Proposal 95 requires java-tron forkVersion 4.8.2 or later')
+    }
+    if (base.isActivatedProposal(97) && !base.isForkVersionPassed('4.8.2')) {
+      throw new TypeError('Proposal 97 requires java-tron forkVersion 4.8.2 or later')
     }
     const stateManager = new MerkleStateManager({ common: base })
 
@@ -1675,7 +1688,7 @@ export class NodeCore {
   }
 
   /** the raw bandwidth ledger entry, decay basis included */
-  bandwidthLedgerOf(address: Address): { usedBytes: number; lastMs: number } | undefined {
+  bandwidthLedgerOf(address: Address): { usedBytes: ResourceAmount; lastMs: number } | undefined {
     const entry = this.accounts.get(addressKey(address))?.bandwidth
     return entry === undefined ? undefined : { ...entry }
   }
@@ -1964,7 +1977,9 @@ export class NodeCore {
   }
 
   /** the raw staked-bandwidth ledger entry, decay basis included */
-  stakedNetLedgerOf(address: Address): { usedBytes: number; lastMs: number } | undefined {
+  stakedNetLedgerOf(
+    address: Address,
+  ): ({ usedBytes: ResourceAmount; lastMs: number } & ResourceWindow) | undefined {
     const entry = this.accounts.get(addressKey(address))?.stakedNet
     return entry === undefined ? undefined : { ...entry }
   }
@@ -2476,7 +2491,9 @@ export class NodeCore {
     const field = NodeCore.pairField(resource)
 
     const receiverRecord = this.recordFor(receiver)
-    let transferUsage = 0
+    const hardened = this.common.isActivatedProposal(97)
+    const receiverUpdated = hardened ? this.increasedResource(receiver, resource, 0) : undefined
+    let transferUsage: ResourceAmount = 0
     const acquired = { bandwidth: 0n, energy: 0n, ...receiverRecord.acquired }
     if (acquired[field] < amountSun) {
       acquired[field] = 0n
@@ -2492,24 +2509,40 @@ export class NodeCore {
               weight: this.totalEnergyWeightTrx,
             }
       const maxUsage =
-        totals.weight === 0n
+        totals.weight === 0n && !hardened
           ? 0
           : Math.trunc((Number(amountSun) / 1e6) * (totals.limit / Number(totals.weight)))
-      const allFrozen = this.frozenV2Of(receiver)[field] + acquired[field]
+      let allFrozen = this.frozenV2Of(receiver)[field] + acquired[field]
+      if (hardened) {
+        allFrozen +=
+          (this.legacyFrozenOf(receiver)[field]?.amount ?? 0n) +
+          this.legacyAcquiredDelegatedOf(receiver)[field]
+      }
       const usageNow =
         resource === 'BANDWIDTH'
           ? this.stakedNetUsedOf(receiver)
           : this.stakedEnergyUsedOf(receiver)
-      transferUsage =
-        allFrozen === 0n ? 0 : Math.trunc(usageNow * (Number(amountSun) / Number(allFrozen)))
-      transferUsage = Math.min(maxUsage, transferUsage)
+      const ratioUsage =
+        Number(receiverUpdated?.usage ?? usageNow) * (Number(amountSun) / Number(allFrozen))
+      if (hardened) {
+        // The wallet actuator retains these double formulas even under P97.
+        const maximum = resourceDoubleToLong(maxUsage)
+        const proportional = resourceDoubleToLong(ratioUsage)
+        transferUsage = compactResource(maximum < proportional ? maximum : proportional)
+      } else {
+        transferUsage = Math.min(maxUsage, allFrozen === 0n ? 0 : Math.trunc(ratioUsage))
+      }
       acquired[field] -= amountSun
     }
     receiverRecord.acquired = acquired
     const receiverUsage =
       resource === 'BANDWIDTH' ? this.stakedNetUsedOf(receiver) : this.stakedEnergyUsedOf(receiver)
-    const receiverLeft = Math.max(0, receiverUsage - transferUsage)
-    if (resource === 'BANDWIDTH') {
+    const receiverLeft = hardened
+      ? compactResource(BigInt(receiverUpdated!.usage) - BigInt(transferUsage))
+      : Math.max(0, Number(receiverUsage) - Number(transferUsage))
+    if (hardened) {
+      this.putResourceState(receiver, resource, { ...receiverUpdated!, usage: receiverLeft })
+    } else if (resource === 'BANDWIDTH') {
       receiverRecord.stakedNet = { usedBytes: receiverLeft, lastMs: this.currentTimeMs() }
     } else {
       receiverRecord.energyLedger = { used: receiverLeft, lastMs: this.currentTimeMs() }
@@ -2543,14 +2576,26 @@ export class NodeCore {
     if (transferUsage > 0) {
       const ownerUsage =
         resource === 'BANDWIDTH' ? this.stakedNetUsedOf(owner) : this.stakedEnergyUsedOf(owner)
-      if (resource === 'BANDWIDTH') {
+      if (hardened) {
+        this.putResourceState(
+          owner,
+          resource,
+          mergeResourceUsage(
+            this.resourceState(owner, resource),
+            { ...receiverUpdated!, usage: receiverLeft },
+            transferUsage,
+            this.currentTimeMs(),
+            this.configState.chainParameters.allowCancelAllUnfreezeV2 === 1,
+          ),
+        )
+      } else if (resource === 'BANDWIDTH') {
         ownerRecord.stakedNet = {
-          usedBytes: ownerUsage + transferUsage,
+          usedBytes: Number(ownerUsage) + Number(transferUsage),
           lastMs: this.currentTimeMs(),
         }
       } else {
         ownerRecord.energyLedger = {
-          used: ownerUsage + transferUsage,
+          used: Number(ownerUsage) + Number(transferUsage),
           lastMs: this.currentTimeMs(),
         }
       }
@@ -2625,10 +2670,73 @@ export class NodeCore {
 
   /** a ledger's usage as it reads right now, recovered over the window */
   private decayedUsage(
-    entry: { usedBytes?: number; used?: number; lastMs: number } | undefined,
-  ): number {
+    entry:
+      | ({ usedBytes?: ResourceAmount; used?: ResourceAmount; lastMs: number } & ResourceWindow)
+      | undefined,
+  ): ResourceAmount {
     if (entry === undefined) return 0
-    return windowedUsage(entry.usedBytes ?? entry.used ?? 0, entry.lastMs, this.currentTimeMs(), 0)
+    const usage = entry.usedBytes ?? entry.used ?? 0
+    if (this.common.isActivatedProposal(97)) {
+      return compactResource(recoverResource({ ...entry, usage }, this.currentTimeMs()))
+    }
+    return windowedUsage(Number(usage), entry.lastMs, this.currentTimeMs(), 0)
+  }
+
+  private fixedUsage(
+    held: ResourceAmount,
+    lastMs: number,
+    nowMs: number,
+    added: ResourceAmount,
+  ): ResourceAmount {
+    if (this.common.isActivatedProposal(97)) {
+      const recovered = compactResource(recoverResource({ usage: held, lastMs }, nowMs))
+      return increaseFixedResource({ usage: recovered, lastMs: nowMs }, added, nowMs)
+    }
+    return windowedUsage(Number(held), lastMs, nowMs, Number(added))
+  }
+
+  private resourceState(address: Address, resource: DelegatableResource): ResourceState {
+    const record = this.accounts.get(addressKey(address))
+    const ledger = resource === 'BANDWIDTH' ? record?.stakedNet : record?.energyLedger
+    return {
+      windowSize: ledger?.windowSize,
+      windowOptimized: ledger?.windowOptimized,
+      usage:
+        (resource === 'BANDWIDTH' ? record?.stakedNet?.usedBytes : record?.energyLedger?.used) ?? 0,
+      lastMs: ledger?.lastMs ?? this.currentTimeMs(),
+    }
+  }
+
+  private putResourceState(
+    address: Address,
+    resource: DelegatableResource,
+    state: ResourceState,
+  ): void {
+    const { usage, ...window } = state
+    const record = this.recordFor(address)
+    if (resource === 'BANDWIDTH') record.stakedNet = { ...window, usedBytes: usage }
+    else record.energyLedger = { ...window, used: usage }
+  }
+
+  private increasedResource(
+    address: Address,
+    resource: DelegatableResource,
+    amount: ResourceAmount,
+  ): ResourceState {
+    const delay = this.configState.chainParameters.unfreezeDelayDays > 0
+    return increaseResource(
+      this.resourceState(address, resource),
+      amount,
+      this.currentTimeMs(),
+      delay,
+      delay && this.configState.chainParameters.allowCancelAllUnfreezeV2 === 1,
+    )
+  }
+
+  /** Wallet's temporary updateUsage projection, without changing stored state. */
+  resourceWindowOf(address: Address, resource: DelegatableResource): ResourceWindow {
+    const { windowSize, windowOptimized } = this.increasedResource(address, resource, 0)
+    return { windowSize, windowOptimized }
   }
 
   /** grid share bought by this account's bandwidth weight, own and acquired */
@@ -2663,28 +2771,38 @@ export class NodeCore {
 
   /** weight × grid/total, in the double arithmetic the quota is defined in */
   private gridShare(weightSun: bigint, totalLimit: number, totalWeightTrx: bigint): bigint {
+    if (this.common.isActivatedProposal(97)) {
+      return resourceGlobalLimit(
+        weightSun,
+        totalLimit,
+        totalWeightTrx,
+        this.configState.chainParameters.unfreezeDelayDays > 0,
+      )
+    }
     if (totalWeightTrx <= 0n) return 0n
     const weight = Number(weightSun) / 1e6
     return BigInt(Math.trunc(weight * (totalLimit / Number(totalWeightTrx))))
   }
 
   /** staked bandwidth used right now, decayed */
-  stakedNetUsedOf(address: Address): number {
+  stakedNetUsedOf(address: Address): ResourceAmount {
     return this.decayedUsage(this.accounts.get(addressKey(address))?.stakedNet)
   }
 
   /** free bandwidth of one asset this holder has drawn right now, decayed */
-  assetNetUsedOf(address: Address, assetId: number): number {
+  assetNetUsedOf(address: Address, assetId: number): ResourceAmount {
     return this.decayedUsage(this.accounts.get(addressKey(address))?.assetNet?.[assetId])
   }
 
   /** the raw per-asset bandwidth ledger, decay basis included */
-  assetNetLedgerOf(address: Address): Record<number, { usedBytes: number; lastMs: number }> {
+  assetNetLedgerOf(
+    address: Address,
+  ): Record<number, { usedBytes: ResourceAmount; lastMs: number }> {
     return { ...this.accounts.get(addressKey(address))?.assetNet }
   }
 
   /** the issuance's shared free-bandwidth pool spent right now, decayed */
-  assetPublicNetUsedOf(meta: AssetMeta): number {
+  assetPublicNetUsedOf(meta: AssetMeta): ResourceAmount {
     return this.decayedUsage({
       usedBytes: meta.publicFreeAssetNetUsage,
       lastMs: meta.publicLatestFreeNetTime,
@@ -2701,9 +2819,9 @@ export class NodeCore {
    */
   consumeAssetNet(holder: Address, meta: AssetMeta, bytes: number): boolean {
     const publicUsed = this.assetPublicNetUsedOf(meta)
-    if (publicUsed + bytes > meta.publicFreeAssetNetLimit) return false
+    if (BigInt(publicUsed) + BigInt(bytes) > BigInt(meta.publicFreeAssetNetLimit)) return false
     const holderUsed = this.assetNetUsedOf(holder, meta.id)
-    if (holderUsed + bytes > meta.freeAssetNetLimit) return false
+    if (BigInt(holderUsed) + BigInt(bytes) > BigInt(meta.freeAssetNetLimit)) return false
     const issuer = tronHexToAddress(`41${meta.ownerKey}`)
     if (!this.consumeStakedNet(issuer, bytes)) return false
     const now = this.currentTimeMs()
@@ -2712,7 +2830,7 @@ export class NodeCore {
     record.assetNet = {
       ...record.assetNet,
       [meta.id]: {
-        usedBytes: windowedUsage(
+        usedBytes: this.fixedUsage(
           holderLedger?.usedBytes ?? 0,
           holderLedger?.lastMs ?? now,
           now,
@@ -2727,13 +2845,15 @@ export class NodeCore {
       meta.publicFreeAssetNetUsage = priorUsage
       meta.publicLatestFreeNetTime = priorTime
     })
-    meta.publicFreeAssetNetUsage = publicUsed + bytes
+    meta.publicFreeAssetNetUsage = this.common.isActivatedProposal(97)
+      ? this.fixedUsage(publicUsed, now, now, bytes)
+      : Number(publicUsed) + bytes
     meta.publicLatestFreeNetTime = now
     return true
   }
 
   /** staked energy used right now, decayed */
-  stakedEnergyUsedOf(address: Address): number {
+  stakedEnergyUsedOf(address: Address): ResourceAmount {
     return this.decayedUsage(this.accounts.get(addressKey(address))?.energyLedger)
   }
 
@@ -2748,11 +2868,19 @@ export class NodeCore {
     const limit = this.stakedNetLimitOf(address)
     if (limit === 0n) return false
     const used = this.stakedNetUsedOf(address)
-    if (BigInt(used + bytes) > limit) return false
+    if (BigInt(used) + BigInt(bytes) > limit) return false
+    if (this.common.isActivatedProposal(97)) {
+      this.putResourceState(
+        address,
+        'BANDWIDTH',
+        this.increasedResource(address, 'BANDWIDTH', bytes),
+      )
+      return true
+    }
     const ledger = this.accounts.get(addressKey(address))?.stakedNet
     const now = this.currentTimeMs()
     this.recordFor(address).stakedNet = {
-      usedBytes: windowedUsage(ledger?.usedBytes ?? 0, ledger?.lastMs ?? now, now, bytes),
+      usedBytes: windowedUsage(Number(ledger?.usedBytes ?? 0), ledger?.lastMs ?? now, now, bytes),
       lastMs: now,
     }
     return true
@@ -2762,17 +2890,20 @@ export class NodeCore {
   chargeStakedEnergy(address: Address, units: bigint): void {
     const ledger = this.accounts.get(addressKey(address))?.energyLedger
     const now = this.currentTimeMs()
-    this.recordFor(address).energyLedger = {
-      used: windowedUsage(ledger?.used ?? 0, ledger?.lastMs ?? now, now, Number(units)),
-      lastMs: now,
-    }
+    if (this.common.isActivatedProposal(97)) {
+      this.putResourceState(address, 'ENERGY', this.increasedResource(address, 'ENERGY', units))
+    } else
+      this.recordFor(address).energyLedger = {
+        used: windowedUsage(Number(ledger?.used ?? 0), ledger?.lastMs ?? now, now, Number(units)),
+        lastMs: now,
+      }
     // Billing stamps both resource contributors, including a zero staked share.
     this.noteOperation(address)
     this.noteEnergyTime(address)
   }
 
   /** free bandwidth used right now, recovered over the window */
-  getFreeBandwidthUsed(address: Address): number {
+  getFreeBandwidthUsed(address: Address): ResourceAmount {
     return this.decayedUsage(this.accounts.get(addressKey(address))?.bandwidth)
   }
 
@@ -2787,11 +2918,11 @@ export class NodeCore {
       return { source: 'staked' }
     }
     const used = this.getFreeBandwidthUsed(address)
-    if (used + bytes <= this.configState.chainParameters.freeNetLimit) {
+    if (BigInt(used) + BigInt(bytes) <= BigInt(this.configState.chainParameters.freeNetLimit)) {
       const ledger = this.accounts.get(addressKey(address))?.bandwidth
       const now = this.currentTimeMs()
       this.recordFor(address).bandwidth = {
-        usedBytes: windowedUsage(ledger?.usedBytes ?? 0, ledger?.lastMs ?? now, now, bytes),
+        usedBytes: this.fixedUsage(ledger?.usedBytes ?? 0, ledger?.lastMs ?? now, now, bytes),
         lastMs: now,
       }
       return { source: 'free' }

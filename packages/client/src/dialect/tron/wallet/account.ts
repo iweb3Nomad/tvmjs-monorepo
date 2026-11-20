@@ -248,6 +248,9 @@ async function accountJSON(
   // the cancel-unfreeze proposal opens
   const { allowCancelAllUnfreezeV2, unfreezeDelayDays } = node.config.chainParameters
   const windowOptimized = allowCancelAllUnfreezeV2 === 1 && unfreezeDelayDays > 0
+  const hardened = node.common.isActivatedProposal(97)
+  const netWindow = hardened ? node.resourceWindowOf(address, 'BANDWIDTH') : undefined
+  const energyWindow = hardened ? node.resourceWindowOf(address, 'ENERGY') : undefined
   const unfrozenV2 = node.unfrozenV2Of(address)
   const delegatedOut = node.delegatedOutOf(address)
   const acquired = node.acquiredDelegatedOf(address)
@@ -303,7 +306,14 @@ async function accountJSON(
         ? { latest_consume_free_time: slotTime(bandwidth.lastMs, genesisTime) }
         : {}),
       ...(node.accountIdOf(address) !== undefined ? { account_id: node.accountIdOf(address) } : {}),
-      ...(windowOptimized ? { net_window_size: 28_800_000, net_window_optimized: true } : {}),
+      ...(hardened
+        ? {
+            ...(netWindow?.windowSize ? { net_window_size: netWindow.windowSize } : {}),
+            ...(netWindow?.windowOptimized ? { net_window_optimized: true } : {}),
+          }
+        : windowOptimized
+          ? { net_window_size: 28_800_000, net_window_optimized: true }
+          : {}),
       account_resource: {
         ...(stakedEnergyUsed > 0 ? { energy_usage: stakedEnergyUsed } : {}),
         ...(frozenLegacy.energy !== undefined
@@ -323,14 +333,22 @@ async function accountJSON(
         ...(legacyDelegatedOut.energy !== 0n
           ? { delegated_frozen_balance_for_energy: legacyDelegatedOut.energy }
           : {}),
-        ...(windowOptimized ? { energy_window_size: 28_800_000 } : {}),
+        ...(hardened
+          ? energyWindow?.windowSize
+            ? { energy_window_size: energyWindow.windowSize }
+            : {}
+          : windowOptimized
+            ? { energy_window_size: 28_800_000 }
+            : {}),
         ...(delegatedOut.energy !== 0n
           ? { delegated_frozenV2_balance_for_energy: delegatedOut.energy }
           : {}),
         ...(acquired.energy !== 0n
           ? { acquired_delegated_frozenV2_balance_for_energy: acquired.energy }
           : {}),
-        ...(windowOptimized ? { energy_window_optimized: true } : {}),
+        ...((hardened ? energyWindow?.windowOptimized : windowOptimized)
+          ? { energy_window_optimized: true }
+          : {}),
       },
       ...permissionFields(permissions),
       // the id lookup skips the padding, not the holdings: a staked account

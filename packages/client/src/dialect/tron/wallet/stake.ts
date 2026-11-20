@@ -1,3 +1,4 @@
+import { resourceDoubleToLong } from '../../../core/resourceMath.ts'
 import { INT64_MAX } from '../../../intBounds.ts'
 import {
   formatTronAddress,
@@ -138,7 +139,7 @@ export function estimateDelegateTxSize(node: NodeCore, balanceSun: bigint): numb
 }
 
 /** usage share in sun that one resource's decayed usage pins down */
-function usageAsSun(node: NodeCore, usage: number, resource: DelegatableResource): bigint {
+function usageAsSun(node: NodeCore, usage: number | bigint, resource: DelegatableResource): bigint {
   const totals =
     resource === 'BANDWIDTH'
       ? { limit: node.config.chainParameters.totalNetLimit, weight: node.totalNetWeightTrx }
@@ -151,7 +152,15 @@ function usageAsSun(node: NodeCore, usage: number, resource: DelegatableResource
   // that share as a signed 64-bit integer, so it lands on the ceiling: any use
   // of the resource then occupies every sun of V2 stake.
   if (totals.limit === 0) return INT64_MAX
-  return BigInt(Math.trunc(usage * 1e6 * (Number(totals.weight) / totals.limit)))
+  if (node.common.isActivatedProposal(97)) {
+    // DelegateResourceActuator still multiplies long × TRX_PRECISION before
+    // entering double arithmetic. FreezeV2Util's P97 VM conversion is separate.
+    return resourceDoubleToLong(
+      Number(BigInt.asIntN(64, BigInt(usage) * 1_000_000n)) *
+        (Number(totals.weight) / totals.limit),
+    )
+  }
+  return BigInt(Math.trunc(Number(usage) * 1e6 * (Number(totals.weight) / totals.limit)))
 }
 
 /**
@@ -170,7 +179,10 @@ function delegatableSun(
   let usage =
     resource === 'BANDWIDTH' ? node.stakedNetUsedOf(owner) : node.stakedEnergyUsedOf(owner)
   if (withEstimate && resource === 'BANDWIDTH') {
-    usage += estimateDelegateTxSize(node, frozen.bandwidth)
+    const estimate = estimateDelegateTxSize(node, frozen.bandwidth)
+    usage = node.common.isActivatedProposal(97)
+      ? BigInt(usage) + BigInt(estimate)
+      : Number(usage) + estimate
   }
   const usageSun = usageAsSun(node, usage, resource)
   const acquired = node.acquiredDelegatedOf(owner)

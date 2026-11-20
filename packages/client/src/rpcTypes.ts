@@ -79,7 +79,7 @@ export interface FrozenBalance {
 }
 
 export interface AccountResource {
-  energy_usage?: number
+  energy_usage?: number | bigint
   frozen_balance_for_energy?: FrozenBalance
   latest_consume_time_for_energy?: number
   acquired_delegated_frozen_balance_for_energy?: bigint
@@ -105,7 +105,7 @@ export interface TronAccount {
   account_name?: string
   account_id?: string
   frozen?: FrozenBalance[]
-  net_usage?: number
+  net_usage?: number | bigint
   create_time?: number
   latest_opration_time?: number
   allowance?: bigint
@@ -114,7 +114,7 @@ export interface TronAccount {
   frozen_supply?: { frozen_balance: bigint; expire_time: bigint }[]
   asset_issued_name?: string
   asset_issued_ID?: string
-  free_net_usage?: number
+  free_net_usage?: number | bigint
   latest_consume_time?: number
   latest_consume_free_time?: number
   net_window_size?: number
@@ -136,18 +136,18 @@ export interface TronAccount {
   asset?: KeyValue<bigint>[]
   latest_asset_operation_timeV2?: KeyValue<number>[]
   latest_asset_operation_time?: KeyValue<number>[]
-  free_asset_net_usageV2?: KeyValue<number>[]
-  free_asset_net_usage?: KeyValue<number>[]
+  free_asset_net_usageV2?: KeyValue<number | bigint>[]
+  free_asset_net_usage?: KeyValue<number | bigint>[]
   asset_optimized?: boolean
 }
 
 /** Missing accounts return {}; limits and weights use the units in their field comments. */
 export interface AccountNet {
-  freeNetUsed?: number
+  freeNetUsed?: number | bigint
   freeNetLimit?: number
-  NetUsed?: number
+  NetUsed?: number | bigint
   NetLimit?: bigint
-  assetNetUsed?: KeyValue<number>[]
+  assetNetUsed?: KeyValue<number | bigint>[]
   assetNetLimit?: KeyValue<number>[]
   TotalNetLimit?: number
   /** Staked TRX, rather than sun. */
@@ -155,7 +155,7 @@ export interface AccountNet {
 }
 
 export interface AccountResources extends AccountNet {
-  EnergyUsed?: number
+  EnergyUsed?: number | bigint
   EnergyLimit?: bigint
   TotalEnergyLimit?: number
   TotalEnergyWeight?: bigint
@@ -378,7 +378,7 @@ export interface AssetIssue {
   url?: string
   free_asset_net_limit?: number
   public_free_asset_net_limit?: number
-  public_free_asset_net_usage?: number
+  public_free_asset_net_usage?: number | bigint
   public_latest_free_net_time?: number
   id?: string
 }

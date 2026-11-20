@@ -83,6 +83,20 @@ describe('[Common]: TRON proposal gating state', () => {
     },
   )
 
+  it.each([TronMainnet, TronNile, TronShasta])(
+    'keeps P97 opt-in and independent of EIPs on $name',
+    (chain) => {
+      const baseline = new Common({ chain })
+      const enabled = new Common({ chain, activatedProposals: [97] })
+      assert.isFalse(baseline.isActivatedProposal(97))
+      assert.deepEqual(enabled.eips(), baseline.eips())
+      assert.deepEqual(enabled.copy().activatedProposals(), [97])
+      assert.isTrue(enabled.copy().isActivatedProposal(97))
+      assert.isFalse(enabled.isCompatibleWith(baseline))
+      assert.isTrue(enabled.isCompatibleWith(enabled.copy()))
+    },
+  )
+
   it('should activate proposals 95 and 96 together', () => {
     const c = new Common({ chain: TronMainnet, activatedProposals: [96, 95] })
     assert.isTrue(c.isActivatedProposal(95))
@@ -185,12 +199,12 @@ describe('[Common]: TRON proposal gating state', () => {
     assert.isTrue(Object.isFrozen(tronProposalsDict[95]), 'each entry should be frozen')
     // Mutations must not take effect (throw in strict mode / silently ignored otherwise)
     assert.throws(() => {
-      ;(tronProposalsDict as any)[97] = { name: 'ALLOW_TVM_FUTURE' }
+      ;(tronProposalsDict as any)[999] = { name: 'ALLOW_TVM_FUTURE' }
     })
     assert.throws(() => {
       ;(tronProposalsDict[95] as any).name = 'MUTATED'
     })
-    assert.isUndefined((tronProposalsDict as any)[97], 'new key must not be added')
+    assert.isUndefined((tronProposalsDict as any)[999], 'new key must not be added')
     assert.strictEqual(tronProposalsDict[95].name, 'ALLOW_TVM_PRAGUE', 'name must be unchanged')
   })
 })

@@ -1,0 +1,301 @@
+import { rejects } from 'node:assert/strict'
+
+import { createAddressFromString } from '@tvmjs/util'
+import { TronWeb, utils } from 'tronweb'
+import { assert, describe, it, vi } from 'vitest'
+
+import { Clock } from '../../src/core/clock.ts'
+import { nodeCore } from '../../src/core/nodeAccess.ts'
+import { INT64_MAX } from '../../src/intBounds.ts'
+import { TronNode } from '../../src/node.ts'
+import { TronProvider } from '../../src/provider.ts'
+import { startHttpServer } from '../../src/transport/httpServer.ts'
+import { createNode } from '../createNode.ts'
+import { probeState } from '../stateProbe.ts'
+
+import type { ChainParameters } from '../../src/config.ts'
+
+const NOW = 1_800_000_000_000
+
+async function fixture(enabled = true, chainParameters: Partial<ChainParameters> = {}) {
+  const clock = new Clock(() => NOW)
+  const node = await createNode(
+    {
+      chainParameters,
+      runtime: { common: { activatedProposals: enabled ? [65, 96, 97] : [65, 96] } },
+    },
+    clock,
+  )
+  const provider = new TronProvider(node)
+  const core = nodeCore(node)
+  const keys = (await node.admin.accounts()).privateKeys
+  const [owner, receiver] = keys.map((key) =>
+    createAddressFromString(
+      `0x${TronWeb.address.toHex(TronWeb.address.fromPrivateKey(key) as string).slice(2)}`,
+    ),
+  )
+  return { node, provider, core, clock, keys, owner, receiver }
+}
+
+// Fixed ResourceProcessor/actuator source at 5c449a18; Java capture pending.
+describe('Proposal 97 resource execution', () => {
+  it('is opt-in, reports its gate and rejects activation before 4.8.2', async () => {
+    for (const enabled of [false, true]) {
+      const f = await fixture(enabled)
+      const params = await f.provider.request({ method: 'wallet/getchainparameters' })
+      assert.strictEqual(
+        params.chainParameter.find((entry) => entry.key === 'getAllowHardenResourceCalculation')
+          ?.value,
+        enabled ? 1 : 0,
+      )
+    }
+    await rejects(
+      TronNode.create({
+        runtime: { common: { activatedProposals: [97], forkVersion: '4.8.1.1' } },
+      }),
+      /Proposal 97 requires java-tron forkVersion 4.8.2 or later/,
+    )
+    const atFork = await TronNode.create({
+      runtime: { common: { activatedProposals: [97], forkVersion: '4.8.2' } },
+    })
+    assert.isTrue(nodeCore(atFork).common.isActivatedProposal(97))
+  })
+
+  it.each([false, true])(
+    'preserves fractional V2 shares with exact final truncation, P97=%s',
+    async (enabled) => {
+      const f = await fixture(enabled, { totalNetLimit: 2_000_000 })
+      await f.core.transact(() => f.core.freezeV2(f.owner, 1_000_001n, 'BANDWIDTH'))
+      const expected = enabled ? 2_000_002n : 2_000_001n
+      assert.strictEqual(f.core.stakedNetLimitOf(f.owner), expected)
+      const reply = await f.provider.request({
+        method: 'wallet/getaccountresource',
+        params: { address: `41${f.owner.toString().slice(2)}` },
+      })
+      assert.strictEqual(reply.NetLimit, expected)
+    },
+  )
+
+  it('uses whole-TRX weights for Stake 1.0 and fractional weights for Stake 2.0', async () => {
+    for (const delay of [0, 14]) {
+      const f = await fixture(true, { unfreezeDelayDays: delay, totalNetLimit: 1_000 })
+      await f.core.transact(async () => {
+        if (delay === 0) {
+          await f.core.freezeLegacy(f.owner, 1_999_999n, 'BANDWIDTH', 3)
+          await f.core.freezeLegacy(f.receiver, 2_000_000n, 'BANDWIDTH', 3)
+        } else {
+          await f.core.freezeV2(f.owner, 1_999_999n, 'BANDWIDTH')
+          await f.core.freezeV2(f.receiver, 2_000_000n, 'BANDWIDTH')
+        }
+      })
+      assert.strictEqual(f.core.stakedNetLimitOf(f.owner), delay === 0 ? 333n : 666n)
+    }
+  })
+
+  for (const resource of ['BANDWIDTH', 'ENERGY'] as const) {
+    it.each([0, 1])(
+      `transfers ${resource} usage with its remaining window, optimized=%s`,
+      async (optimized) => {
+        const f = await fixture(true, {
+          allowCancelAllUnfreezeV2: optimized,
+          totalNetLimit: 10_000,
+          totalEnergyCurrentLimit: 10_000,
+        })
+        await f.core.transact(async () => {
+          await f.core.freezeV2(f.owner, 3_000_000n, resource)
+          await f.core.delegateResource(f.owner, f.receiver, 2_000_000n, resource, false, 0)
+          if (resource === 'BANDWIDTH') {
+            assert.isTrue(f.core.consumeStakedNet(f.owner, 1_000))
+            assert.isTrue(f.core.consumeStakedNet(f.receiver, 2_000))
+          } else {
+            f.core.chargeStakedEnergy(f.owner, 1_000n)
+            f.core.chargeStakedEnergy(f.receiver, 2_000n)
+          }
+        })
+        f.clock.advanceMs(43_200_000)
+        await f.core.transact(() =>
+          f.core.undelegateResource(f.owner, f.receiver, 1_000_000n, resource),
+        )
+        const ownerUsed =
+          resource === 'BANDWIDTH'
+            ? f.core.stakedNetUsedOf(f.owner)
+            : f.core.stakedEnergyUsedOf(f.owner)
+        const receiverUsed =
+          resource === 'BANDWIDTH'
+            ? f.core.stakedNetUsedOf(f.receiver)
+            : f.core.stakedEnergyUsedOf(f.receiver)
+        assert.strictEqual(ownerUsed, 1_000)
+        assert.strictEqual(receiverUsed, 500)
+        assert.strictEqual(
+          f.core.resourceWindowOf(f.owner, resource).windowSize,
+          optimized === 1 ? 14_400_000 : 14_400,
+        )
+        const before = await probeState(f.node)
+        const account = await f.provider.request({
+          method: 'wallet/getaccount',
+          params: { address: `41${f.owner.toString().slice(2)}` },
+        })
+        assert.strictEqual(
+          resource === 'BANDWIDTH'
+            ? account.net_window_size
+            : account.account_resource?.energy_window_size,
+          optimized === 1 ? 14_400_000 : 14_400,
+        )
+        assert.deepEqual(await probeState(f.node), before)
+        f.clock.advanceMs(43_200_000)
+        assert.strictEqual(
+          resource === 'BANDWIDTH'
+            ? f.core.stakedNetUsedOf(f.owner)
+            : f.core.stakedEnergyUsedOf(f.owner),
+          0,
+        )
+      },
+    )
+  }
+
+  it('retains valid usage beyond the safe integer range through copy and queries', async () => {
+    const f = await fixture()
+    await f.core.transact(async () => {
+      f.core.chargeStakedEnergy(f.owner, 92_233_720_368_547_758n)
+    })
+    assert.strictEqual(f.core.stakedEnergyUsedOf(f.owner), 92_233_720_368_547_758n)
+    const reply = await f.provider.request({
+      method: 'wallet/getaccountresource',
+      params: { address: `41${f.owner.toString().slice(2)}` },
+    })
+    assert.strictEqual(reply.EnergyUsed, 92_233_720_368_547_758n)
+    const server = await startHttpServer(f.provider, { port: 0 })
+    try {
+      const response = await fetch(`${server.url}/wallet/getaccountresource`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ address: `41${f.owner.toString().slice(2)}` }),
+      })
+      assert.strictEqual(response.status, 200)
+      assert.include(await response.text(), '"EnergyUsed":92233720368547758')
+    } finally {
+      await new Promise<void>((resolve, reject) =>
+        server.server.close((error) => (error ? reject(error) : resolve())),
+      )
+    }
+    const pending = await f.core['getPendingState']()
+    assert.strictEqual(pending.stakedEnergyUsedOf(f.owner), reply.EnergyUsed)
+    pending.chargeStakedEnergy(f.owner, 100n)
+    assert.strictEqual(f.core.stakedEnergyUsedOf(f.owner), reply.EnergyUsed)
+  })
+
+  it('rolls back earlier writes when an average cannot fit int64', async () => {
+    const f = await fixture()
+    const before = await probeState(f.node)
+    await rejects(
+      f.core.transact(async () => {
+        await f.core.freezeV2(f.owner, 1_000_000n, 'ENERGY')
+        await f.core.stateManager.modifyAccountFields(f.receiver, { balance: 1n })
+        f.core.chargeStakedEnergy(f.owner, INT64_MAX / 10n)
+      }),
+      /P97 resource calculation exceeds int64/,
+    )
+    assert.deepEqual(await probeState(f.node), before)
+  })
+
+  it.each([false, true])(
+    'retains the free-bandwidth rounding boundary, P97=%s',
+    async (enabled) => {
+      const f = await fixture(enabled)
+      await f.core.transact(() => f.core.consumeBandwidth(f.owner, 1))
+      f.clock.advanceMs(3_000_000)
+      await f.core.transact(() => f.core.consumeBandwidth(f.owner, 100))
+      assert.strictEqual(f.core.getFreeBandwidthUsed(f.owner), enabled ? 100 : 101)
+    },
+  )
+
+  it('recovers the holder and public asset bandwidth pools before adding a charge', async () => {
+    const f = await fixture()
+    await f.core.transact(() => f.core.freezeV2(f.owner, 1_000_000n, 'BANDWIDTH'))
+    const meta = await f.core.transact(() =>
+      f.core.issueAsset(f.owner, {
+        name: 'Resource',
+        abbr: 'R',
+        totalSupply: 1n,
+        trxNum: 1,
+        num: 1,
+        precision: 0,
+        startTime: 0n,
+        endTime: 0n,
+        order: 0n,
+        voteScore: 0,
+        description: '',
+        url: '',
+        freeAssetNetLimit: 1_000,
+        publicFreeAssetNetLimit: 1_000,
+        publicFreeAssetNetUsage: 0,
+        publicLatestFreeNetTime: 0,
+      }),
+    )
+    if (typeof meta === 'string') throw new Error(meta)
+    assert.isTrue(f.core.consumeAssetNet(f.receiver, meta, 1))
+    f.clock.advanceMs(3_000_000)
+    assert.isTrue(f.core.consumeAssetNet(f.receiver, meta, 100))
+    assert.strictEqual(f.core.assetNetUsedOf(f.receiver, meta.id), 100)
+    assert.strictEqual(f.core.assetPublicNetUsedOf(meta), 100)
+  })
+
+  it.each([0, 30])(
+    'keeps block failure, pending retry and trace isolated, interval=%s',
+    async (interval) => {
+      const f = await fixture()
+      await f.node.tre.setAccountCode(`41${f.receiver.toString().slice(2)}`, '600160005500')
+      await f.core.transact(() => f.core.freezeV2(f.owner, 3_000_000n, 'ENERGY'))
+      await f.node.tre.blockTime(interval)
+      try {
+        const built = await f.provider.request({
+          method: 'wallet/triggersmartcontract',
+          params: {
+            owner_address: `41${f.owner.toString().slice(2)}`,
+            contract_address: `41${f.receiver.toString().slice(2)}`,
+            fee_limit: 100_000_000,
+          },
+        })
+        const signed = utils.crypto.signTransaction(f.keys[0], built.transaction!)
+        const before = await probeState(f.node)
+        const spy = vi.spyOn(f.core, 'sealBlock').mockRejectedValueOnce(new Error('P97 seal fault'))
+        try {
+          if (interval > 0) {
+            assert.isTrue(
+              (await f.provider.request({ method: 'wallet/broadcasttransaction', params: signed }))
+                .result,
+            )
+            assert.deepEqual(await probeState(f.node), before)
+            await rejects(f.node.tre.mine(), /P97 seal fault/)
+          } else {
+            await rejects(
+              f.provider.request({ method: 'wallet/broadcasttransaction', params: signed }),
+              /P97 seal fault/,
+            )
+          }
+        } finally {
+          spy.mockRestore()
+        }
+        assert.deepEqual(await probeState(f.node), before)
+        if (interval > 0) await f.node.tre.mine()
+        else
+          assert.isTrue(
+            (await f.provider.request({ method: 'wallet/broadcasttransaction', params: signed }))
+              .result,
+          )
+        const info = await f.provider.request({
+          method: 'wallet/gettransactioninfobyid',
+          params: { value: built.transaction!.txID },
+        })
+        assert.strictEqual(info.receipt?.result, 'SUCCESS')
+        const after = await probeState(f.node)
+        const trace = await f.node.debug.traceTransaction(built.transaction!.txID)
+        assert.isFalse(trace.failed)
+        assert.strictEqual(BigInt(trace.gas), info.receipt!.energy_usage_total)
+        assert.deepEqual(await probeState(f.node), after)
+      } finally {
+        await f.node.tre.blockTime(0)
+      }
+    },
+  )
+})

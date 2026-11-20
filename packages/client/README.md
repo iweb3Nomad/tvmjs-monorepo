@@ -171,7 +171,7 @@ In a program, add optional `runtime` settings alongside the initial-state proper
 fork-gated execution checks; it does not change this reference-version label.
 The admin routes and HTTP `Server` header report the installed TVMJS version.
 
-`wallet/getchainparameters` reports P65, P89, P95 and P96 from their execution
+`wallet/getchainparameters` reports P65, P89, P95, P96 and P97 from their execution
 proposal selections. Lists replace the defaults, so enabling Blob compatibility
 instructions alongside the default gates uses `[65, 89, 96]`.
 `getAllowOptimizeTvmStorage` is fixed at `1` for this local profile's full-slot
@@ -208,6 +208,28 @@ construction does not install this contract. P95 does not enable Ethereum
 EIP-2935/7709 or extend BLOCKHASH beyond its existing 256-block window.
 Validation currently uses fixed Java source expectations; live Java
 differential checks are pending.
+
+### Proposal 97 resource calculation
+
+Use `runtime.common.activatedProposals: [65, 96, 97]` to enable P97 while
+retaining the default gates. P97 requires `forkVersion >= '4.8.2'` and remains
+off by default. It applies exact integer conversions and int64 result checks
+to supported bandwidth/Energy quotas, usage and account recovery windows.
+Stake 1.0 quotas use whole-TRX weights; Stake 2.0 preserves fractional weights
+until the final division. Usage transferred by wallet undelegation carries
+its remaining recovery window. The original Java double decay and wallet
+delegation-ratio calculations remain in use under P97.
+
+Valid intermediate products can exceed int64; the conversions checked by
+Java's `longValueExact` reject results outside int64 and roll back the write.
+Program resource-usage fields return `number` within the safe integer range
+and `bigint` above it. HTTP returns exact JSON numeric literals in both cases.
+P97-off arithmetic is retained. Unsupported VM resource/voting instructions
+and adaptive global Energy-limit processing are outside this integration.
+The arithmetic layer matches 25 captured cases from the fixed v4.8.2.3 Java
+ResourceProcessor/EnergyProcessor/AccountCapsule in Docker, replayed offline
+with input and provenance checks. This does not validate full transactions,
+wallet receipts or FullNode behavior; those differential checks remain pending.
 
 ## Implemented functionality
 
