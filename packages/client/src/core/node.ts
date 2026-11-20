@@ -646,6 +646,9 @@ export class NodeCore {
     if (base.isActivatedProposal(97) && !base.isForkVersionPassed('4.8.2')) {
       throw new TypeError('Proposal 97 requires java-tron forkVersion 4.8.2 or later')
     }
+    if (base.isActivatedProposal(99) && !base.isForkVersionPassed('4.8.2.3')) {
+      throw new TypeError('Proposal 99 requires java-tron forkVersion 4.8.2.3 or later')
+    }
     if (configState.chainParameters.allowAdaptiveEnergy === 1 && !base.isForkVersionPassed('3.5')) {
       throw new TypeError('Adaptive Energy requires java-tron forkVersion 3.5 or later')
     }

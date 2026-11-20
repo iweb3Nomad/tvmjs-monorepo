@@ -10,6 +10,7 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/)
 
 ## Unreleased
 
+- Accept explicit Proposal 99 for new-state full-slot storage, requiring `forkVersion >= 4.8.2.3`. Keep existing defaults and full-slot fallback unchanged. Capture 45 cases from the fixed Java RepositoryImpl/Storage and deployment VM, then replay logical values, VM outcomes and Energy across Simple/Merkle/cached/prefixed state. Record P99-off cross-transaction aliases and same-transaction rejection separately as unsupported differences. Java storage formats, roots, legacy rows and migration are not covered.
 - Prepare `1.3.0`, pinning `@tvmjs/common@1.3.0`, `@tvmjs/binarytree@1.2.1` and `@tvmjs/statemanager@1.3.0` so the execution stack uses the same proof, token-registry and copy behavior as the client.
 - Model java-tron's `OutOfTimeException`: deterministic protocol rejections fail the whole transaction from any call depth. `TVM.runCall()` reverts every frame and returns `TVMError` `OUT_OF_TIME` (`'CPU timeout'`) with java-tron's exact text in the new `TVMError.detail`, consuming the whole gas limit. `TronOutOfTimeError` is exported; `runCode()` still throws it.
 - Apply the fork-gated java-tron guards within the supported scope, following `Common.forkVersion`: 0x0a validateMultiSign with the same signer under different signature bytes (4.7.1; earlier versions count the weight again), MODEXP with empty base and modulus and an exponent longer than 1024 bytes (4.8.1.1), and SELFDESTRUCT to a beneficiary already self-destructed in the transaction (4.8.2.2).

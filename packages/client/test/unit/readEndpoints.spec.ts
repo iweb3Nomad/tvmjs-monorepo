@@ -220,6 +220,8 @@ describe('chain parameters and node info', () => {
     { activatedProposals: [89] },
     { activatedProposals: [65, 89, 96] },
     { activatedProposals: [97] },
+    { activatedProposals: [99] },
+    { activatedProposals: [65, 89, 95, 96, 97, 99] },
     { activatedProposals: [65, 95, 96, 97] },
   ])(
     'reports implemented gates from the execution proposals: $activatedProposals',

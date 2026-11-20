@@ -319,7 +319,8 @@ describe('namespaced development APIs', () => {
     })
     const block = await node.tre.mine()
     const first = await node.debug.storageRangeAt(block.number, 0, owner, null, 1)
-    assert.strictEqual(Object.values(first.storage)[0].value, `${'00'.repeat(31)}05`)
+    const firstValue = Object.values(first.storage)[0].value
+    assert.include([`${'00'.repeat(31)}05`, `${'00'.repeat(31)}06`], firstValue)
     assert.isString(first.nextKey)
     for (const ref of [
       Number(block.number),
@@ -338,7 +339,7 @@ describe('namespaced development APIs', () => {
     )
     const second = await node.debug.storageRangeAt(block.number, 0, owner, first.nextKey, 1)
     const row = Object.values(second.storage)[0]
-    assert.strictEqual(row.value, `${'00'.repeat(31)}06`)
+    assert.sameMembers([firstValue, row.value], [`${'00'.repeat(31)}05`, `${'00'.repeat(31)}06`])
     assert.isNull(second.nextKey)
     // A range key is a pagination key, not a raw slot; reuse the value with the original slot.
     await node.tre.setAccountStorageAt(target, '01', row.value)

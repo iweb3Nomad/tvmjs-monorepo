@@ -1,4 +1,4 @@
-import { bytesToHex, hexToBytes, setLengthLeft } from '@tvmjs/util'
+import { bytesToHex, concatBytes, hexToBytes, setLengthLeft } from '@tvmjs/util'
 import { utils } from 'tronweb'
 
 import { executeTransaction } from '../core/execution.ts'
@@ -90,17 +90,27 @@ function bareHex(bytes: Uint8Array): string {
 }
 
 /**
- * The key one storage row is filed under: the first half of the account hash,
- * then the low half of the slot. Two slots agreeing on their low 16 bytes name
- * the same row.
+ * Synthetic range cursor using Java's optimized full-slot key projection.
+ * Actual TVMJS storage uses MPT keys; a legacy low-128 cursor would collapse
+ * two independent slots and silently drop a row from the response.
  */
-function storageRowKey(address: Address, slot: Uint8Array): Uint8Array {
+function storageRowKey(address: Address, slot: Uint8Array, trxHash?: string): Uint8Array {
+  const addressBytes = hexToBytes(`0x${toTronHex(address)}`)
+  const transaction =
+    trxHash === undefined ? new Uint8Array() : hexToBytes(`0x${trxHash.replace(/^0x/, '')}`)
   const accountHash = hexToBytes(
-    utils.ethersUtils.keccak256(hexToBytes(`0x${toTronHex(address)}`)) as `0x${string}`,
+    utils.ethersUtils.keccak256(
+      transaction.some((byte) => byte !== 0)
+        ? concatBytes(addressBytes, transaction)
+        : addressBytes,
+    ) as `0x${string}`,
   )
-  const row = new Uint8Array(32)
+  const row = new Uint8Array(48)
   row.set(accountHash.subarray(0, 16), 0)
-  row.set(slot.subarray(16, 32), 16)
+  row.set(
+    hexToBytes(utils.ethersUtils.keccak256(concatBytes(accountHash, slot)) as `0x${string}`),
+    16,
+  )
   return row
 }
 
@@ -385,7 +395,7 @@ export function createDebugApi(node: NodeCore): DebugApi {
         const start = startKeyOf(startKey)
         const rows = (await node.storageEntries(address))
           .map((entry) => ({
-            key: storageRowKey(address, entry.slot),
+            key: storageRowKey(address, entry.slot, node.getContractMeta(address)?.trxHash),
             value: setLengthLeft(entry.value, 32),
           }))
           .sort((a, b) => compareBytes(a.key, b.key))

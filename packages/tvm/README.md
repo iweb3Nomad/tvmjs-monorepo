@@ -176,6 +176,31 @@ The default client enables P96; plain `new Common({ chain: TronMainnet })` does
 not. Tests cover both settings against source-derived expectations from java-tron
 v4.8.2.3 (`5c449a18…`); live Java differential validation remains pending.
 
+### Proposal 99 (full-slot storage)
+
+Select `activatedProposals: [65, 99]` to explicitly declare the new-state
+full-slot storage profile while retaining Proposal 65. TVM rejects explicit
+P99 before `forkVersion: '4.8.2.3'`. Existing defaults remain unchanged:
+omitting P99 still uses full 32-byte slots, including independently addressable
+slots `0` and `2^128`. It does not select Java's P99-off legacy row aliases or
+its same-transaction alias guard.
+
+45 captured cases from the fixed v4.8.2.3 Java RepositoryImpl/Storage and
+deployment VM cover contract versions 0/1, slot boundaries, zero values,
+reloads, nested commits/reverts, SLOAD/SSTORE Energy and failed execution.
+Node and Chromium replay these across Simple and Merkle state, with caching
+and storage-key prefixes. The comparison normalizes absent and zero rows to
+logical zero. It covers new state only; Java's physical keys, tombstones,
+state roots, old-row fallback and migration remain outside this scope.
+
+Separate Java captures retain the known P99-off differences: a later
+transaction reads `7` from slot `2^128` after slot `0 = 7`, and accessing
+both aliases in one transaction fails with `CPU timeout for storage check`.
+TVMJS keeps those slots independent and does not report this old mode as
+compatible.
+
+### Baseline Energy schedule
+
 The default schedule follows java-tron [GreatVoyage-v4.8.2 EnergyCost](https://github.com/tronprotocol/java-tron/blob/f8ff7c76f45ab41d9bb76922329657506819701b/actuator/src/main/java/org/tron/core/vm/EnergyCost.java). It uses version-0 call forwarding, no dynamic Energy penalty, the original memory instruction schedule, and the SELFDESTRUCT restriction already selected by this profile. These are execution settings, not a claim about the current governance state of a network.
 
 | Operation | Energy |
@@ -290,7 +315,7 @@ This allows for both a standalone TVM instantiation with reasonable defaults as 
 
 The only supported execution profile is `Hardfork.Tron`. Capabilities are selected from `tronExecutionProfile` in `@tvmjs/common`; Ethereum block numbers, timestamps and hardfork names do not control TRON execution.
 
-Proposals 89/95/96 are supplied through `activatedProposals`. Proposal 89 controls the two zero-valued compatibility instructions. Proposal 96 selects the supported Osaka subset; these flags do not imply complete java-tron Cancun/Prague/Osaka support.
+Proposals 89/95/96/97/99 are supplied through `activatedProposals`. Proposal 89 controls the two zero-valued compatibility instructions. Proposal 96 selects the supported Osaka subset. Proposal 99 declares new-state full-slot storage compatibility; the client consumes P95/P97 for block history and resource accounting. These flags do not imply complete java-tron Cancun/Prague/Osaka support.
 
 ## Supported EIPs
 

@@ -97,6 +97,22 @@ describe('[Common]: TRON proposal gating state', () => {
     },
   )
 
+  it.each([TronMainnet, TronNile, TronShasta])(
+    'preserves explicit P99 without changing storage/EIP defaults on $name',
+    (chain) => {
+      const baseline = new Common({ chain })
+      const common = new Common({ chain, activatedProposals: [99] })
+      for (const copy of [common, common.copy()]) {
+        assert.deepEqual(copy.activatedProposals(), [99])
+        assert.isTrue(copy.isActivatedProposal(99))
+        assert.deepEqual(copy.eips(), baseline.eips())
+      }
+      assert.isFalse(baseline.isActivatedProposal(99))
+      assert.isTrue(common.isCompatibleWith(common.copy()))
+      assert.isFalse(common.isCompatibleWith(baseline))
+    },
+  )
+
   it('should activate proposals 95 and 96 together', () => {
     const c = new Common({ chain: TronMainnet, activatedProposals: [96, 95] })
     assert.isTrue(c.isActivatedProposal(95))

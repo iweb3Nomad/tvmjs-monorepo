@@ -41,4 +41,10 @@ export const tronProposalsDict: TronProposalsDict = Object.freeze({
    * not enable TVM's unsupported resource/voting opcodes.
    */
   97: Object.freeze({ name: 'ALLOW_HARDEN_RESOURCE_CALCULATION' }),
+  /**
+   * Proposal 99: explicit full-slot storage compatibility for new state.
+   * TVMJS uses its own storage format. Omitting this proposal does not select
+   * Java's unsupported legacy row aliases, migration or tombstone format.
+   */
+  99: Object.freeze({ name: 'ALLOW_OPTIMIZE_TVM_STORAGE' }),
 })

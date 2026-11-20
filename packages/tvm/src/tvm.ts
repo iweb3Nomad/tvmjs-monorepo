@@ -242,6 +242,11 @@ export class TVM implements TVMInterface {
   constructor(opts: TVMOpts) {
     rejectRemovedSizeOptions(opts)
     this.common = opts.common!
+    if (this.common.isActivatedProposal(99) && !this.common.isForkVersionPassed('4.8.2.3')) {
+      throw EthereumJSErrorWithoutCode(
+        'Proposal 99 requires java-tron forkVersion 4.8.2.3 or later',
+      )
+    }
     this.blockchain = opts.blockchain!
     this.stateManager = opts.stateManager!
 

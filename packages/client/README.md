@@ -177,8 +177,20 @@ instructions alongside the default gates uses `[65, 89, 96]`.
 `getAllowOptimizeTvmStorage` is fixed at `1` for this local profile's full-slot
 logical storage addressing. P99-off legacy aliases, Java storage-row formats
 and old-row migration are unsupported; the parameter does not imply matching
-Java state roots. P99-on differential validation is still pending. Proposal 102
-belongs to a later reference release and is not reported by this baseline.
+Java state roots. New-state P99-on logical read/write comparisons pass against
+45 captured Java storage/VM cases. Proposal 102 belongs to a later reference
+release and is not reported by this baseline.
+
+### Proposal 99 full-slot storage
+
+Use `runtime.common.activatedProposals: [65, 96, 99]` to explicitly declare
+P99 while retaining the default gates. It requires `forkVersion >= '4.8.2.3'`.
+Defaults remain `[65, 96]`; omitting P99 keeps the same full-slot local
+addressing, rather than selecting Java's unsupported P99-off storage mode.
+`getAllowOptimizeTvmStorage = 1` describes this local addressing regardless of
+the explicit selection. Contract versions 0/1 use independent full slots.
+Old-format data migration, Java storage roots and P99-off aliases are outside
+the supported scope. See [storage comparison scope](../tvm/README.md#proposal-99-full-slot-storage).
 
 ### Proposal 95 block hash history
 
@@ -339,6 +351,14 @@ Traces include all steps and all memory words by default, subject to the node's 
 Each trace has a default 32 MiB allocation budget, configurable at node startup with `runtime.maxTraceBytes`. Before copying data, the tracer charges conservative estimates for step objects, hex memory and stack words, storage snapshots, nested-frame bookkeeping and the encoded return value. Charges are cumulative and not refunded. Exceeding the budget aborts replay, discards its writes and returns `trace size limit exceeded` (HTTP JSON-RPC `-32000`), without a partial trace. This estimate is not an exact JavaScript heap limit and does not cover VM execution memory or transport serialization. Disabling memory/stack/storage capture or setting a positive step limit reduces trace allocations; neither `limit: 0` nor a longer timeout bypasses the budget.
 
 `debug_storageRangeAt` reads the current chain head; `txIndex` must be `0`.
+Row keys and `nextKey` are 48-byte synthetic cursors, returned as 96 hex digits
+without `0x`. With `addrHash = keccak256(TRON21 address || trxHash)` when the
+contract has a nonzero CREATE2 transaction hash, or `keccak256(TRON21 address)`
+otherwise, the cursor is `addrHash[0:16] || keccak256(addrHash || fullSlot)`.
+This preserves distinct full slots whose low 128 bits coincide. It uses the
+local full-slot profile even when P99 is omitted, and is not a physical MPT
+database key or a raw slot. Ordering and cursor values have changed; discard
+old cursors and restart pagination with `startKey: null` after upgrading.
 
 ## Administration endpoints
 
