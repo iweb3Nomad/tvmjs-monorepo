@@ -192,6 +192,19 @@ the explicit selection. Contract versions 0/1 use independent full slots.
 Old-format data migration, Java storage roots and P99-off aliases are outside
 the supported scope. See [storage comparison scope](../tvm/README.md#proposal-99-full-slot-storage).
 
+### Proposal 96 validation
+
+The client enables P96 and explicitly selects CLZ (`eips: [7939]`) by default.
+To test P96 alone, pass `runtime.common.eips: []` and a complete proposal list;
+omitting P96 alone leaves explicitly selected CLZ available.
+Native client regressions replay the VM subset of 184 captured java-tron
+v4.8.2.3 MODEXP/P256/CLZ cases through constant calls, receipts and historical
+trace, under immediate and interval mining. They compare execution Energy,
+return bytes and stored state. Non-REVERT constant-call exceptions retain
+the request-error response shape without `energy_used`; receipts and trace
+still report the execution outcome and Energy. These comparisons use Java VM
+outputs and do not establish Java wallet/resource-envelope compatibility.
+
 ### Proposal 95 block hash history
 
 Enable P95 explicitly with `runtime.common.activatedProposals: [65, 95, 96]`

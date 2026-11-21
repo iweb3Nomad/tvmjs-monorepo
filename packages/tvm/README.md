@@ -173,8 +173,23 @@ P256VERIFY at `0x100` charges 6900 Energy, accepts exactly 160 input bytes,
 returns a 32-byte `1` for a valid signature and empty output for invalid inputs.
 Below 6900 Energy the call fails. CLZ charges 5 Energy plus instruction setup.
 The default client enables P96; plain `new Common({ chain: TronMainnet })` does
-not. Tests cover both settings against source-derived expectations from java-tron
-v4.8.2.3 (`5c449a18…`); live Java differential validation remains pending.
+not. The client also explicitly selects CLZ through EIP-7939 by default, so
+testing CLZ's P96 gate alone requires `eips: []` alongside the proposal list.
+
+[184 captured Java cases](./test/testdata/javaTronOsaka.json), with
+[fixed inputs](./test/testdata/javaTronOsakaInputs.json), validate both settings
+against v4.8.2.3 (`5c449a18…`). They cover MODEXP pricing segments, zero/truncated
+arguments, 1024/1025-byte and exact Energy boundaries, saturated lengths,
+P256 valid/high-s/invalid signatures, CLZ, and parent-frame storage/REVERT.
+The legacy large-exponent guard consumes the full transaction budget;
+Osaka length rejection consumes the child's forwarded budget and lets its
+parent continue. Repeated Java captures are identical. Node/Chromium replay
+these results across three TRON presets and Simple/cached-prefixed Merkle
+state. Source, collector, image, JDK, Gradle and dependency hashes accompany
+the results. Java ran the real precompiles and VM with real RepositoryImpl
+state; wallet fees/resource envelopes and physical state roots are excluded.
+Strict signature-input checks at 0x09/0x0a still await live Java differential
+validation, and this does not establish complete Osaka compatibility.
 
 ### Proposal 99 (full-slot storage)
 
