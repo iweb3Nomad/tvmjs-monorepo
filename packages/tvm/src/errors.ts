@@ -47,6 +47,13 @@ export class TVMError {
   }
 }
 
+/** Java 0x0a decoder exceptions fail the frame executing the CALL opcode. */
+export class TronPrecompileDecodeError extends TVMError {
+  constructor() {
+    super(TVMError.errorMessages.UNKNOWN)
+  }
+}
+
 /**
  * java-tron's `OutOfTimeException`: a deterministic protocol rejection that
  * fails the whole transaction rather than the current frame. It deliberately is

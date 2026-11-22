@@ -205,6 +205,15 @@ the request-error response shape without `energy_used`; receipts and trace
 still report the execution outcome and Energy. These comparisons use Java VM
 outputs and do not establish Java wallet/resource-envelope compatibility.
 
+206 additional [signature/permission cases](../tvm/test/testdata/javaTronSignatures.json)
+cover 0x09/0x0a, P96 shapes, exact permission weights, the duplicate-signer fork
+and nested rollback. Native calls, receipts and trace replay these under both
+mining modes; wallet permission-update broadcasts also feed the captured
+two-signer case. This validates the local permission data path against Java VM
+outcomes; full Java wallet/resource settlement remains a separate check.
+Malformed inputs now follow Java's logical-false 0x09 decoder fallback and
+0x0a caller-frame failure. See [signature semantics](../tvm/README.md#precompiles).
+
 ### Proposal 95 block hash history
 
 Enable P95 explicitly with `runtime.common.activatedProposals: [65, 95, 96]`

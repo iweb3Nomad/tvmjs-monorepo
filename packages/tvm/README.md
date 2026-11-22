@@ -188,8 +188,9 @@ these results across three TRON presets and Simple/cached-prefixed Merkle
 state. Source, collector, image, JDK, Gradle and dependency hashes accompany
 the results. Java ran the real precompiles and VM with real RepositoryImpl
 state; wallet fees/resource envelopes and physical state roots are excluded.
-Strict signature-input checks at 0x09/0x0a still await live Java differential
-validation, and this does not establish complete Osaka compatibility.
+Separate [signature captures](./test/testdata/javaTronSignatures.json) validate
+0x09/0x0a input checks and permission lookup. These sets do not establish
+complete Osaka compatibility.
 
 ### Proposal 99 (full-slot storage)
 
@@ -359,6 +360,24 @@ The [TRON Energy schedule](#tron-energy-accounting) applies independently of Eth
 The TRON profile selects precompiles through explicit capabilities. The existing 0x01 through 0x08 implementations remain available, followed by TRON batch signature validation at 0x09 and multi-signature validation at 0x0a. Proposal 96 retains strict input checks for the TRON signature precompiles.
 
 Multi-signature validation at `0x0a` accepts at most 5 signatures and counts each recovered signer only once within that invocation. Batch validation at `0x09` accepts at most 16 signatures and returns individual verification results. These precompiles do not track messages across calls or transactions; contracts must enforce any required replay protection, such as a nonce or consumed-message record, in the signed payload and contract state.
+
+206 [captured Java signature cases](./test/testdata/javaTronSignatures.json)
+with [fixed inputs](./test/testdata/javaTronSignatureInputs.json) cover P96 on/off,
+permission lookup and int64 weights, missing accounts, owner fallback,
+identical/re-encoded signatures, the 4.7.1 fork, Energy boundaries and nested
+rollback. Both Java's constant and worker execution paths are included;
+machine-time CPU limits and wallet/resource-envelope fees are excluded.
+The captured inputs/results and raw output hash match across repeated runs.
+
+P96 checks the total ABI byte-length shape, without requiring canonical word
+offsets. Integer fields saturate at int32 max; byte offsets truncate to words.
+Signature extraction remains bounded to 65 bytes regardless of the declared
+ABI length. A `0x09` decoder error returns a zero word and charges for the
+calldata shape. A `0x0a` decoder error aborts the frame executing the CALL;
+an ancestor may catch that failed frame and continue. This differs from its
+duplicate-signer `OUT_OF_TIME`, which rolls back the entire transaction.
+Malformed input may therefore change return flags, Energy and rollback
+behavior compared with earlier TVMJS releases.
 
 See [the MODEXP example](./examples/precompiles/05-modexp.ts) for a direct call. BLS, KZG and optional Ethereum hardfork activation examples have been retired with their configuration entry points.
 

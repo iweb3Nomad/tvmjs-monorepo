@@ -26,7 +26,12 @@ import { FORMAT, MAGIC, VERSION } from './eof/constants.ts'
 import { EOFContainerMode, validateEOF } from './eof/container.ts'
 import { setupEOF } from './eof/setup.ts'
 import { ContainerSectionType } from './eof/verify.ts'
-import { TVMError, TVMErrorTypeString, checkOutOfTime } from './errors.ts'
+import {
+  TVMError,
+  TVMErrorTypeString,
+  TronPrecompileDecodeError,
+  checkOutOfTime,
+} from './errors.ts'
 import { type TVMPerformanceLogger, type Timer } from './logger.ts'
 import { Memory } from './memory.ts'
 import { Message } from './message.ts'
@@ -358,7 +363,10 @@ export class Interpreter {
         }
         // STOP is not an exception
         if (e.error !== TVMError.errorMessages.STOP) {
-          err = e
+          err =
+            e instanceof TronPrecompileDecodeError
+              ? new TVMError(TVMError.errorMessages.UNKNOWN)
+              : e
         }
         break
       }
@@ -1169,6 +1177,12 @@ export class Interpreter {
     }
 
     const results = await this._runCall(msg)
+
+    // Java executes 0x0a's decoder inside the calling frame. A decoder throw
+    // aborts that frame; an outer CALL may still catch the frame's failure.
+    if (results.execResult.exceptionError instanceof TronPrecompileDecodeError) {
+      throw results.execResult.exceptionError
+    }
 
     if (results.execResult.logs) {
       this._result.logs = this._result.logs.concat(results.execResult.logs)
