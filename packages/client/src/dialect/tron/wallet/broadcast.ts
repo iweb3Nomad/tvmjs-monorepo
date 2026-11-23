@@ -34,6 +34,7 @@ import { adaptContract, assetIdOf } from './contractAdapter.ts'
 import { decodeContractName, isValidContractName } from './contractName.ts'
 
 import type { AssetMeta } from '../../../core/assets.ts'
+import { compactResource } from '../../../core/resourceMath.ts'
 import type { AdaptedContract } from './contractAdapter.ts'
 import {
   bindRawData,
@@ -932,6 +933,7 @@ async function executeTransaction(
   }
 
   const txBytes = bandwidthBytes(tx)
+  let netUsage: number | bigint = txBytes
   let bandwidth: Awaited<ReturnType<NodeCore['consumeBandwidth']>>
   if (createsAccount) {
     // an account-activating transaction is held to its own byte cap,
@@ -947,8 +949,13 @@ async function executeTransaction(
     node.noteOperation(owner)
     // an account-creating transfer skips the free allowance: staked
     // bandwidth may cover the bytes, otherwise the flat fee burns
-    if (node.consumeStakedNet(owner, txBytes)) {
+    const netCost = BigInt.asIntN(
+      64,
+      BigInt(txBytes) * BigInt(chainParameters.createNewAccountBandwidthRate),
+    )
+    if (node.consumeStakedNet(owner, netCost)) {
       bandwidth = { source: 'staked' }
+      netUsage = compactResource(netCost)
     } else {
       const feeSun = BigInt(chainParameters.createAccountFee)
       bandwidth = (await node.deductBalance(owner, feeSun))
@@ -957,12 +964,9 @@ async function executeTransaction(
     }
   } else if (
     transferAssetMeta !== undefined &&
-    `41${transferAssetMeta.ownerKey}` !== toTronHex(owner) &&
     node.consumeAssetNet(owner, transferAssetMeta, txBytes)
   ) {
-    // a holder's transfer rides the issuance's free bandwidth when its
-    // three quotas hold; the issuer's own transfers take the ordinary
-    // sources directly
+    // Java also tries the issuance quotas for the issuer's own transfer.
     node.noteOperation(owner)
     bandwidth = { source: 'asset' }
   } else {
@@ -1021,7 +1025,7 @@ async function executeTransaction(
   if (bandwidth.source === 'burn') {
     result.netFeeSun = bandwidth.feeSun
   } else {
-    result.netUsage = txBytes
+    result.netUsage = netUsage
   }
   result.memoFeeSun = memoFeeSun
   result.multiSignFeeSun = multiSignFeeSun

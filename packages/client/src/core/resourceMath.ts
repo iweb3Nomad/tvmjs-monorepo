@@ -102,12 +102,15 @@ export function increaseFixedResource(
   state: ResourceState,
   usage: ResourceAmount,
   nowMs: number,
+  harden = true,
 ): ResourceAmount {
-  const old = decayedAverage(state, nowMs, RESOURCE_WINDOW)
-  const added = ceilLong(resourceValue(usage) * PRECISION, RESOURCE_WINDOW)
+  const old = decayedAverage(state, nowMs, RESOURCE_WINDOW, harden)
+  const product = resourceValue(usage) * PRECISION
+  const added = ceilLong(harden ? product : BigInt.asIntN(64, product), RESOURCE_WINDOW)
   // Java still adds these two long averages without addExact under P97.
   const average = BigInt.asIntN(64, old + added)
-  return compactResource(resourceLong((average * RESOURCE_WINDOW) / PRECISION))
+  const total = average * RESOURCE_WINDOW
+  return compactResource(resourceLong((harden ? total : BigInt.asIntN(64, total)) / PRECISION))
 }
 
 /** Account increase/increaseV2, preserving Java long wrap when P97 is disabled. */

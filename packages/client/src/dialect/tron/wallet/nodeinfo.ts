@@ -215,7 +215,7 @@ export function registerNodeInfoHandlers(registry: Registry): void {
           key: 'getCreateNewAccountFeeInSystemContract',
           value: params.createNewAccountFeeInSystemContract,
         },
-        { key: 'getCreateNewAccountBandwidthRate', value: 1 },
+        { key: 'getCreateNewAccountBandwidthRate', value: params.createNewAccountBandwidthRate },
         { key: 'getAllowCreationOfContracts', value: 1 },
         { key: 'getRemoveThePowerOfTheGr', value: -1 },
         { key: 'getEnergyFee', value: params.energyFee },

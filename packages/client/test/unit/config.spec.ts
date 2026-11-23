@@ -58,6 +58,7 @@ describe('startup configuration validation', () => {
     'maxFeeLimit',
     'totalEnergyCurrentLimit',
     'totalSignNum',
+    'createNewAccountBandwidthRate',
   ] as const)('rejects unsafe chain parameter %s in programmatic configuration', async (name) => {
     await rejects(TronNode.create({ chainParameters: { [name]: Number.MAX_SAFE_INTEGER + 1 } }), {
       name: 'RangeError',
@@ -65,7 +66,7 @@ describe('startup configuration validation', () => {
     })
   })
 
-  it.each(['transactionFee', 'energyFee'] as const)(
+  it.each(['transactionFee', 'energyFee', 'createNewAccountBandwidthRate'] as const)(
     'preserves the maximum safe integer for chain parameter %s',
     async (name) => {
       const node = await TronNode.create({
@@ -508,6 +509,12 @@ describe('startup configuration validation', () => {
       name: 'zero energy fee',
       initial: { chainParameters: { energyFee: 0 } },
       message: 'chainParameters.energyFee must be an integer of at least 1, got 0',
+    },
+    {
+      name: 'negative new-account bandwidth rate',
+      initial: { chainParameters: { createNewAccountBandwidthRate: -1 } },
+      message:
+        'chainParameters.createNewAccountBandwidthRate must be an integer between 0 and 100000000000000000, got -1',
     },
     { name: 'unknown top-level field', initial: { account: [] }, message: 'Unknown key "account"' },
     {

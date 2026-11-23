@@ -264,7 +264,7 @@ export interface WriteResult {
   /** internal messages (depth > 0) in execution order */
   internalTxs: InternalCall[]
   /** bandwidth accounting, filled by the broadcast path */
-  netUsage?: number
+  netUsage?: ResourceAmount
   netFeeSun?: bigint
   /** extra chain fees (e.g. new-account creation), filled by the broadcast path */
   extraFeeSun?: bigint
@@ -2775,11 +2775,9 @@ export class NodeCore {
     nowMs: number,
     added: ResourceAmount,
   ): ResourceAmount {
-    if (this.common.isActivatedProposal(97)) {
-      const recovered = compactResource(recoverResource({ usage: held, lastMs }, nowMs))
-      return increaseFixedResource({ usage: recovered, lastMs: nowMs }, added, nowMs)
-    }
-    return windowedUsage(Number(held), lastMs, nowMs, Number(added))
+    const harden = this.common.isActivatedProposal(97)
+    const recovered = compactResource(recoverResource({ usage: held, lastMs }, nowMs, harden))
+    return increaseFixedResource({ usage: recovered, lastMs: nowMs }, added, nowMs, harden)
   }
 
   private resourceState(address: Address, resource: DelegatableResource): ResourceState {
@@ -2911,27 +2909,28 @@ export class NodeCore {
     const now = this.resourceTimeMs()
     const holderLedger = this.accounts.get(addressKey(holder))?.assetNet?.[meta.id]
     const record = this.recordFor(holder)
-    record.assetNet = {
-      ...record.assetNet,
-      [meta.id]: {
-        usedBytes: this.fixedUsage(
-          holderLedger?.usedBytes ?? 0,
-          holderLedger?.lastMs ?? now,
-          now,
-          bytes,
-        ),
-        lastMs: now,
-      },
-    }
+    // Java loads holder and issuer as separate capsules and writes the issuer
+    // last. For an issuer's own transfer its holder ledger is overwritten.
+    if (!holder.equals(issuer))
+      record.assetNet = {
+        ...record.assetNet,
+        [meta.id]: {
+          usedBytes: this.fixedUsage(
+            holderLedger?.usedBytes ?? 0,
+            holderLedger?.lastMs ?? now,
+            now,
+            bytes,
+          ),
+          lastMs: now,
+        },
+      }
     const priorUsage = meta.publicFreeAssetNetUsage
     const priorTime = meta.publicLatestFreeNetTime
     this.recordUndo(() => {
       meta.publicFreeAssetNetUsage = priorUsage
       meta.publicLatestFreeNetTime = priorTime
     })
-    meta.publicFreeAssetNetUsage = this.common.isActivatedProposal(97)
-      ? this.fixedUsage(publicUsed, now, now, bytes)
-      : Number(publicUsed) + bytes
+    meta.publicFreeAssetNetUsage = this.fixedUsage(publicUsed, now, now, bytes)
     meta.publicLatestFreeNetTime = now
     return true
   }
@@ -2948,9 +2947,8 @@ export class NodeCore {
   }
 
   /** bill staked bandwidth; false when the quota cannot cover the bytes */
-  consumeStakedNet(address: Address, bytes: number): boolean {
+  consumeStakedNet(address: Address, bytes: ResourceAmount): boolean {
     const limit = this.stakedNetLimitOf(address)
-    if (limit === 0n) return false
     const used = this.stakedNetUsedOf(address)
     if (BigInt(used) + BigInt(bytes) > limit) return false
     if (
@@ -2967,7 +2965,12 @@ export class NodeCore {
     const ledger = this.accounts.get(addressKey(address))?.stakedNet
     const now = this.resourceTimeMs()
     this.recordFor(address).stakedNet = {
-      usedBytes: windowedUsage(Number(ledger?.usedBytes ?? 0), ledger?.lastMs ?? now, now, bytes),
+      usedBytes: windowedUsage(
+        Number(ledger?.usedBytes ?? 0),
+        ledger?.lastMs ?? now,
+        now,
+        Number(bytes),
+      ),
       lastMs: now,
     }
     return true

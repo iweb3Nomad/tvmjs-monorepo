@@ -88,6 +88,8 @@ export interface ChainParameters {
   assetIssueFee: number
   createAccountFee: number
   createNewAccountFeeInSystemContract: number
+  /** staked bandwidth charged per byte when creating an account */
+  createNewAccountBandwidthRate: number
   freeNetLimit: number
   /** chain-wide daily bandwidth points (getTotalNetLimit) */
   totalNetLimit: number
@@ -139,6 +141,7 @@ const DEFAULT_CHAIN_PARAMETERS: ChainParameters = requestKeyed({
   assetIssueFee: 1_024_000_000,
   createAccountFee: 100_000,
   createNewAccountFeeInSystemContract: 1_000_000,
+  createNewAccountBandwidthRate: 1,
   freeNetLimit: 600,
   totalNetLimit: 43_200_000_000,
   totalEnergyCurrentLimit: 180_000_000_000,

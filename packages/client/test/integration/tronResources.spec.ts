@@ -199,13 +199,13 @@ describe('Proposal 97 resource execution', () => {
   })
 
   it.each([false, true])(
-    'retains the free-bandwidth rounding boundary, P97=%s',
+    'recovers free bandwidth before adding new usage, P97=%s',
     async (enabled) => {
       const f = await fixture(enabled)
       await f.core.transact(() => f.core.consumeBandwidth(f.owner, 1))
       f.clock.advanceMs(3_000_000)
       await f.core.transact(() => f.core.consumeBandwidth(f.owner, 100))
-      assert.strictEqual(f.core.getFreeBandwidthUsed(f.owner), enabled ? 100 : 101)
+      assert.strictEqual(f.core.getFreeBandwidthUsed(f.owner), 100)
     },
   )
 

@@ -300,6 +300,24 @@ legacy receiver entries are explicitly seeded between transactions; this is
 separate from the signed staking transactions and does not validate reward
 voting, governance or consensus.
 
+[72 bandwidth/account-creation scenarios](./test/testdata/javaTronBandwidth.json)
+compare 76 signed Java Manager transactions with P97 off/on, both legacy asset
+names and token IDs. Coverage includes issuance sponsorship and quota fallback,
+issuer-originated transfers, usage decay, TRX/TRC-10/explicit account creation,
+exact fee balances, rejected transactions and failed-block retry. Issuance,
+account, stake and usage state is seeded explicitly; asset issuance execution,
+global free-bandwidth exhaustion, fee pools and consensus are outside these cases.
+
+`chainParameters.createNewAccountBandwidthRate` sets the staked bandwidth cost
+per transaction byte when creating an account (default `1`). The receipt reports
+the multiplied usage. When this quota is insufficient, the sender pays the flat
+`createAccountFee`; the free allowance and asset sponsorship are skipped. A rate
+of `0` charges no bandwidth, while the system-contract creation fee still applies.
+Issuer-originated token transfers also try issuance sponsorship, including the
+public pool; Java's final issuer write preserves its original per-asset holder
+ledger. Free and asset bandwidth recovery rounds to integer usage before adding
+new bytes, whether P97 is off or on.
+
 ### Proposal 97 resource calculation
 
 Use `runtime.common.activatedProposals: [65, 96, 97]` to enable P97 while
