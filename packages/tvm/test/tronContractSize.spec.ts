@@ -166,7 +166,7 @@ describe.each([TronMainnet, TronNile, TronShasta])('TRON code deposit on $name',
       4918867n,
       'out of gas',
       4918867n,
-      0,
+      24577,
     ],
     [
       'EF-prefixed runtime',

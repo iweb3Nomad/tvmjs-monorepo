@@ -28,7 +28,7 @@ import { EventEmitter } from 'eventemitter3'
 import { createEIP7708TransferLog } from './eip7708.ts'
 import { FORMAT } from './eof/constants.ts'
 import { isEOF } from './eof/util.ts'
-import { TVMError, TronOutOfTimeError, checkOutOfTime } from './errors.ts'
+import { TVMError, TronOutOfTimeError } from './errors.ts'
 import { Interpreter } from './interpreter.ts'
 import { Journal } from './journal.ts'
 import { TVMPerformanceLogger } from './logger.ts'
@@ -66,6 +66,16 @@ import type { CustomPrecompile, PrecompileFunc } from './precompiles/index.ts'
 const debug = debugDefault('tvm:tvm')
 const debugGas = debugDefault('tvm:gas')
 const debugPrecompiles = debugDefault('tvm:precompiles')
+
+/** VMActuator retains constructor output when its code-saving hash check fails. */
+class ContractHashOutOfTimeError extends TronOutOfTimeError {
+  readonly returnValue: Uint8Array
+
+  constructor(returnValue: Uint8Array) {
+    super('CPU timeout for contract hash fields')
+    this.returnValue = returnValue
+  }
+}
 
 type EventRegistration = {
   fn: (...args: any[]) => void
@@ -808,7 +818,8 @@ export class TVM implements TVMInterface {
         debug(`Contract creation: out of gas`)
       }
       message.accessWitness?.revert()
-      result = { ...result, ...OOGResult(message.gasLimit) }
+      // Java keeps HReturn even when it cannot pay to save the runtime code.
+      result = { ...result, ...OOGResult(message.gasLimit), returnValue: result.returnValue }
     }
 
     // java-tron checks the deployment's hash fields where it saves the code:
@@ -818,9 +829,10 @@ export class TVM implements TVMInterface {
       message.depth === 0 &&
       this._contractHashFields &&
       totalGas <= message.gasLimit &&
-      result.exceptionError?.error !== TVMError.errorMessages.REVERT
+      result.exceptionError?.error !== TVMError.errorMessages.REVERT &&
+      this.common.isForkVersionPassed('4.8.2.2')
     ) {
-      checkOutOfTime(this.common, '4.8.2.2', 'CPU timeout for contract hash fields')
+      throw new ContractHashOutOfTimeError(result.returnValue)
     }
 
     // get the fresh gas limit for the rest of the ops
@@ -1032,7 +1044,8 @@ export class TVM implements TVMInterface {
       if (error instanceof TronOutOfTimeError) {
         return {
           execResult: {
-            returnValue: new Uint8Array(0),
+            returnValue:
+              error instanceof ContractHashOutOfTimeError ? error.returnValue : new Uint8Array(0),
             executionGasUsed: opts.message?.gasLimit ?? opts.gasLimit ?? BigInt(0xffffff),
             exceptionError: new TVMError(TVMError.errorMessages.OUT_OF_TIME, error.message),
             logs: [],

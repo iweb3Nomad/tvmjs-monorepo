@@ -214,6 +214,17 @@ outcomes; full Java wallet/resource settlement remains a separate check.
 Malformed inputs now follow Java's logical-false 0x09 decoder fallback and
 0x0a caller-frame failure. See [signature semantics](../tvm/README.md#precompiles).
 
+[189 additional Java guard/name cases](../tvm/test/testdata/javaTronGuards.json)
+cover SELFDESTRUCT rollback and beneficiaries, deployment hash fields and error
+priority, and strict protobuf name parsing across forks 4.8.2.1/4.8.2.2/4.8.2.3.
+Receipts and trace retain constructor output for deployment hash rejection and
+unaffordable code deposits. Raw `SmartContract.name` bytes must be valid UTF-8
+at every fork, before name-length checks; malformed names are rejected with
+`Cannot get CreateSmartContract from transaction`. Every repeated name field
+must parse, and the last occurrence supplies the name. Signed bytes, transaction
+IDs and signatures are preserved. These captures validate Java VM/actuator
+behavior and local integration, not full Java wallet/resource settlement.
+
 ### Proposal 95 block hash history
 
 Enable P95 explicitly with `runtime.common.activatedProposals: [65, 95, 96]`

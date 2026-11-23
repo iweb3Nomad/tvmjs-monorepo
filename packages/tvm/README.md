@@ -273,6 +273,16 @@ The guards follow `Common.forkVersion` (default `4.8.2.3`):
 | SELFDESTRUCT to a beneficiary already self-destructed in the transaction | 4.8.2.2 | `CPU timeout for SELFDESTRUCT with selfdestructed beneficiary` |
 | Top-level deployment with `runCall({ contractHashFields: true })`, any outcome except REVERT or an unaffordable code deposit | 4.8.2.2 | `CPU timeout for contract hash fields` |
 
+[189 captured Java cases](./test/testdata/javaTronGuards.json) include 27
+SELFDESTRUCT executions, 96 deployments and 66 protobuf-name checks at forks
+4.8.2.1, 4.8.2.2 and 4.8.2.3. TVM replays the execution cases across three
+networks and Simple/cached-prefixed Merkle state; client tests check broadcasts,
+receipts and trace. A reverted child does not retain its SELFDESTRUCT marker.
+The top-level deployment hash check and unaffordable code deposit retain
+constructor output, even though deployment state and logs revert. These
+captures cover VM/actuator behavior, not full wallet/resource settlement,
+physical roots or actual CPU deadlines.
+
 Before 4.7.1, a repeated 0x0a signer under different bytes adds its weight again, as java-tron did. Limits on actual CPU time are not modeled.
 
 ## Examples

@@ -113,15 +113,24 @@ interface AnyPb {
 /** Raw data decoded from broadcasthex is already the signed representation. */
 const decodedRawData = new WeakMap<SignedTronTx, Uint8Array>()
 const decodedContractNames = new WeakMap<SignedTronTx, Uint8Array>()
+const invalidContractNames = new WeakSet<SignedTronTx>()
 
 export function bindRawData(
   tx: SignedTronTx,
   rawData: Uint8Array,
   contractName?: Uint8Array,
+  contractNameIsValid = true,
 ): void {
   decodedRawData.set(tx, rawData.slice())
   if (contractName !== undefined) decodedContractNames.set(tx, contractName.slice())
   else decodedContractNames.delete(tx)
+  if (contractNameIsValid) invalidContractNames.delete(tx)
+  else invalidContractNames.add(tx)
+}
+
+/** Every name occurrence must parse, even if a later field overwrites it. */
+export function hasInvalidContractName(tx: SignedTronTx): boolean {
+  return invalidContractNames.has(tx)
 }
 
 /** Original SmartContract.name bytes of a signed binary transaction. */

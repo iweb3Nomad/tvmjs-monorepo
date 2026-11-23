@@ -31,7 +31,7 @@ import {
   withdrawExpireUnfreeze,
 } from './builders.ts'
 import { adaptContract, assetIdOf } from './contractAdapter.ts'
-import { decodeContractName } from './contractName.ts'
+import { decodeContractName, isValidContractName } from './contractName.ts'
 
 import type { AssetMeta } from '../../../core/assets.ts'
 import type { AdaptedContract } from './contractAdapter.ts'
@@ -190,9 +190,14 @@ function protobufFields(
  * decoder, retaining its original bytes separately. Signed raw_data is never
  * rewritten; the projection is used only to read the other contract fields.
  */
-function smartContractProjection(bytes: Uint8Array): { bytes: Uint8Array; name: Uint8Array } {
+function smartContractProjection(bytes: Uint8Array): {
+  bytes: Uint8Array
+  name: Uint8Array
+  nameIsValid: boolean
+} {
   const parts: Uint8Array[] = []
   let name: Uint8Array = new Uint8Array()
+  let nameIsValid = true
   protobufFields(bytes, (field, wire, value, raw) => {
     if (field !== 2 || wire !== 2 || !(value instanceof Uint8Array)) {
       parts.push(raw)
@@ -200,8 +205,10 @@ function smartContractProjection(bytes: Uint8Array): { bytes: Uint8Array; name: 
     }
     const smartParts: Uint8Array[] = []
     protobufFields(value, (child, childWire, childValue, childRaw) => {
-      if (child === 7 && childWire === 2 && childValue instanceof Uint8Array) name = childValue
-      else smartParts.push(childRaw)
+      if (child === 7 && childWire === 2 && childValue instanceof Uint8Array) {
+        name = childValue
+        nameIsValid &&= isValidContractName(childValue)
+      } else smartParts.push(childRaw)
     })
     const smart = concatBytes(...smartParts)
     const length: number[] = []
@@ -213,7 +220,7 @@ function smartContractProjection(bytes: Uint8Array): { bytes: Uint8Array; name: 
     length.push(size)
     parts.push(concatBytes(Uint8Array.of(0x12), Uint8Array.from(length), smart))
   })
-  return { bytes: concatBytes(...parts), name }
+  return { bytes: concatBytes(...parts), name, nameIsValid }
 }
 
 function protobufInteger(value: bigint): number | bigint {
@@ -503,7 +510,7 @@ function decodeHexTransaction(hex: string): SignedTronTx {
     raw_data_hex: rawDataHex,
     signature: decoded.getSignatureList_asU8().map((entry) => bytesToHex(entry).slice(2)),
   } as SignedTronTx
-  bindRawData(tx, rawBytes, projection?.name)
+  bindRawData(tx, rawBytes, projection?.name, projection?.nameIsValid)
   return tx
 }
 

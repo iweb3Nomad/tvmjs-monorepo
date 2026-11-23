@@ -792,7 +792,8 @@ describe.each(['provider', 'http'] as const)('transaction finalization through %
         )
         const trace = await f.node.debug.traceTransaction(failed.tx.txID)
         assert.isTrue(trace.failed)
-        assert.strictEqual(trace.returnValue, '')
+        // VMActuator retains constructor output when code deposit is unaffordable.
+        assert.strictEqual(trace.returnValue, '00')
       } finally {
         await f.close()
       }

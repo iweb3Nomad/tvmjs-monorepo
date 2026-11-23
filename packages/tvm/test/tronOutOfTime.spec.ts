@@ -50,12 +50,13 @@ async function slot(tvm: TVMInterface, address: Address, index: number) {
 function assertWholeTransactionFailed(
   result: Awaited<ReturnType<TVMInterface['runCall']>>,
   detail: string,
+  returnValue = new Uint8Array(),
 ) {
   const error = result.execResult.exceptionError
   assert.strictEqual(error?.error, TVMError.errorMessages.OUT_OF_TIME)
   assert.strictEqual(error?.detail, detail)
   assert.strictEqual(result.execResult.executionGasUsed, GAS_LIMIT)
-  assert.deepEqual(result.execResult.returnValue, new Uint8Array())
+  assert.deepEqual(result.execResult.returnValue, returnValue)
   assert.deepEqual(result.execResult.logs, [])
 }
 
@@ -315,7 +316,7 @@ async function expectOutOfTime(pending: Promise<unknown> | unknown, message: str
 describe('java-tron OUT_OF_TIME: deployment carrying contract hash fields', () => {
   const ROOT_TX = new Uint8Array(32).fill(0xcd)
   // init code returning the 1-byte runtime 0x00
-  const RETURNS_STOP = hexToBytes('0x600160006000f3')
+  const RETURNS_STOP = hexToBytes('0x60016000f3')
   const create = async (
     initCode: Uint8Array,
     { forkVersion = '4.8.2.3', contractHashFields = true, gasLimit = GAS_LIMIT } = {},
@@ -332,7 +333,7 @@ describe('java-tron OUT_OF_TIME: deployment carrying contract hash fields', () =
 
   it('fails a successful deployment as a whole from 4.8.2.2', async () => {
     const result = await create(RETURNS_STOP)
-    assertWholeTransactionFailed(result, 'CPU timeout for contract hash fields')
+    assertWholeTransactionFailed(result, 'CPU timeout for contract hash fields', Uint8Array.of(0))
     assert.isUndefined(result.createdAddress)
   })
 
@@ -415,6 +416,7 @@ describe('java-tron OUT_OF_TIME: deployment carrying contract hash fields', () =
     // returns 1,000 bytes of code: 200,000 Energy of deposit against a 30,000 limit
     const result = await create(hexToBytes('0x6103e86000f3'), { gasLimit: 30_000n })
     assert.strictEqual(result.execResult.exceptionError?.error, TVMError.errorMessages.OUT_OF_GAS)
+    assert.deepEqual(result.execResult.returnValue, new Uint8Array(1_000))
   })
 
   it('deploys before 4.8.2.2, without the fields, and ignores them for calls', async () => {
