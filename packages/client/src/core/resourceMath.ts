@@ -166,8 +166,9 @@ export function mergeResourceUsage(
   transfer: ResourceAmount,
   nowMs: number,
   optimized: boolean,
+  harden = true,
 ): ResourceState {
-  const updated = increaseResource(owner, 0, nowMs, true, optimized)
+  const updated = increaseResource(owner, 0, nowMs, true, optimized, harden)
   const oldUsage = resourceValue(updated.usage)
   const added = resourceValue(transfer)
   const usage = BigInt.asIntN(64, oldUsage + added)
@@ -179,7 +180,8 @@ export function mergeResourceUsage(
     const numerator =
       oldUsage * (ownerWindow > 0n ? ownerWindow : 0n) +
       added * (receiverWindow > 0n ? receiverWindow : 0n)
-    window = optimized ? ceilLong(numerator, usage) : resourceLong(numerator / usage)
+    const bounded = harden ? numerator : BigInt.asIntN(64, numerator)
+    window = optimized ? ceilLong(bounded, usage) : resourceLong(bounded / usage)
     if (optimized && window > RESOURCE_WINDOW * scale) window = RESOURCE_WINDOW * scale
   }
   return {

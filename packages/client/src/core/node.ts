@@ -2595,7 +2595,7 @@ export class NodeCore {
 
     const receiverRecord = this.recordFor(receiver)
     const hardened = this.common.isActivatedProposal(97)
-    const receiverUpdated = hardened ? this.increasedResource(receiver, resource, 0) : undefined
+    const receiverUpdated = this.increasedResource(receiver, resource, 0)
     let transferUsage: ResourceAmount = 0
     const acquired = { bandwidth: 0n, energy: 0n, ...receiverRecord.acquired }
     if (acquired[field] < amountSun) {
@@ -2616,17 +2616,10 @@ export class NodeCore {
           ? 0
           : Math.trunc((Number(amountSun) / 1e6) * (totals.limit / Number(totals.weight)))
       let allFrozen = this.frozenV2Of(receiver)[field] + acquired[field]
-      if (hardened) {
-        allFrozen +=
-          (this.legacyFrozenOf(receiver)[field]?.amount ?? 0n) +
-          this.legacyAcquiredDelegatedOf(receiver)[field]
-      }
-      const usageNow =
-        resource === 'BANDWIDTH'
-          ? this.stakedNetUsedOf(receiver)
-          : this.stakedEnergyUsedOf(receiver)
-      const ratioUsage =
-        Number(receiverUpdated?.usage ?? usageNow) * (Number(amountSun) / Number(allFrozen))
+      allFrozen +=
+        (this.legacyFrozenOf(receiver)[field]?.amount ?? 0n) +
+        this.legacyAcquiredDelegatedOf(receiver)[field]
+      const ratioUsage = Number(receiverUpdated.usage) * (Number(amountSun) / Number(allFrozen))
       if (hardened) {
         // The wallet actuator retains these double formulas even under P97.
         const maximum = resourceDoubleToLong(maxUsage)
@@ -2638,18 +2631,8 @@ export class NodeCore {
       acquired[field] -= amountSun
     }
     receiverRecord.acquired = acquired
-    const receiverUsage =
-      resource === 'BANDWIDTH' ? this.stakedNetUsedOf(receiver) : this.stakedEnergyUsedOf(receiver)
-    const receiverLeft = hardened
-      ? compactResource(BigInt(receiverUpdated!.usage) - BigInt(transferUsage))
-      : Math.max(0, Number(receiverUsage) - Number(transferUsage))
-    if (hardened) {
-      this.putResourceState(receiver, resource, { ...receiverUpdated!, usage: receiverLeft })
-    } else if (resource === 'BANDWIDTH') {
-      receiverRecord.stakedNet = { usedBytes: receiverLeft, lastMs: this.currentTimeMs() }
-    } else {
-      receiverRecord.energyLedger = { used: receiverLeft, lastMs: this.currentTimeMs() }
-    }
+    const receiverLeft = compactResource(BigInt(receiverUpdated.usage) - BigInt(transferUsage))
+    this.putResourceState(receiver, resource, { ...receiverUpdated, usage: receiverLeft })
 
     this.unlockExpiredDelegation(fromKey, toKey, nowMs)
     const unlockKey = NodeCore.delegationKey(fromKey, toKey, false)
@@ -2677,31 +2660,18 @@ export class NodeCore {
     frozen[field] += amountSun
     ownerRecord.frozenV2 = frozen
     if (transferUsage > 0) {
-      const ownerUsage =
-        resource === 'BANDWIDTH' ? this.stakedNetUsedOf(owner) : this.stakedEnergyUsedOf(owner)
-      if (hardened) {
-        this.putResourceState(
-          owner,
-          resource,
-          mergeResourceUsage(
-            this.resourceState(owner, resource),
-            { ...receiverUpdated!, usage: receiverLeft },
-            transferUsage,
-            this.currentTimeMs(),
-            this.configState.chainParameters.allowCancelAllUnfreezeV2 === 1,
-          ),
-        )
-      } else if (resource === 'BANDWIDTH') {
-        ownerRecord.stakedNet = {
-          usedBytes: Number(ownerUsage) + Number(transferUsage),
-          lastMs: this.currentTimeMs(),
-        }
-      } else {
-        ownerRecord.energyLedger = {
-          used: Number(ownerUsage) + Number(transferUsage),
-          lastMs: this.currentTimeMs(),
-        }
-      }
+      this.putResourceState(
+        owner,
+        resource,
+        mergeResourceUsage(
+          this.resourceState(owner, resource),
+          { ...receiverUpdated, usage: receiverLeft },
+          transferUsage,
+          this.resourceTimeMs(),
+          this.configState.chainParameters.allowCancelAllUnfreezeV2 === 1,
+          hardened,
+        ),
+      )
     }
   }
 

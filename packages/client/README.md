@@ -283,6 +283,23 @@ the receipt bills zero Energy. This reservation rolls back if block production
 fails. Opcode Energy exhaustion returns detailed Java runtime text; its
 `OUT_OF_ENERGY` receipt result stays unchanged.
 
+[28 signed staking sequences](./test/testdata/javaTronStake.json) add 108
+actual Java Manager transactions across P97 off/on and bandwidth/Energy.
+They validate fractional freeze weights, delegation and partial/full return,
+locked delegation before/at/after expiry, pending-unfreeze cancellation,
+matured withdrawal and cancellation with mixed maturity. Every transaction
+compares fees, balances, frozen/delegated/acquired amounts, usage/windows,
+pending entries, global weights and delegation records. Rejected transactions
+leave the state unchanged; failed local blocks are rolled back and retried.
+
+When undelegating, both P97 modes preserve the remaining recovery windows and
+include the receiver's legacy frozen/acquired balance in the proportional
+usage calculation. P97-off window merging retains Java long overflow; the
+wallet actuator's proportional ratios remain double arithmetic. Usage and
+legacy receiver entries are explicitly seeded between transactions; this is
+separate from the signed staking transactions and does not validate reward
+voting, governance or consensus.
+
 ### Proposal 97 resource calculation
 
 Use `runtime.common.activatedProposals: [65, 96, 97]` to enable P97 while
