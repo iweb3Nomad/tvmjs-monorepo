@@ -42,8 +42,9 @@ async function fixture(proposals = [65, 95, 96]) {
   return { node, provider, core, keys, owner, forwarder, read }
 }
 
-// Derived from fixed java-tron HistoryBlockHashUtil/ProposalService/Manager
-// 5c449a18a2bb995d3b688d1587e664d909b473c7; live Java differential pending.
+// Fixed java-tron HistoryBlockHashUtil/ProposalService/Manager regressions.
+// javaTronHistory.spec.ts compares captured utility/store results and runtime
+// branches; maintenance governance and complete Java blocks are not replayed.
 describe('Proposal 95 BlockHashHistory', () => {
   it('installs the exact runtime and metadata, with no deploy transaction or Energy charge', async () => {
     const f = await fixture()

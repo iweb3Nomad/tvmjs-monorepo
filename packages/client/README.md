@@ -251,8 +251,16 @@ governance and maintenance-time proposal changes remain unsupported. Pending
 admission runs without the next block's system write. Direct Common/TVM/VM
 construction does not install this contract. P95 does not enable Ethereum
 EIP-2935/7709 or extend BLOCKHASH beyond its existing 256-block window.
-Validation currently uses fixed Java source expectations; live Java
-differential checks are pending.
+[103 real Java P95/P89 cases](../tvm/test/testdata/javaTronHistory.json)
+validate 16 installation/store scenarios, 23 history-runtime executions and
+64 P89 executions. Installation tests compare account balances/assets/permissions,
+acquired and outgoing delegated resources, foreign-code/metadata conflicts,
+ring writes and rollback. Native client tests replay P89 cases through constant
+calls, immediate/interval mining, receipts and trace. P95 receipt/trace tests
+compare measured runtime branches and Energy using this local chain's parent
+IDs. TVM tests replay the history-runtime cases at the recorded heights and
+slots. Captures use the actual Java utility, Storage and VM/Repository; they do
+not test maintenance governance or full Java wallet/resource settlement.
 
 ### Proposal 97 resource calculation
 

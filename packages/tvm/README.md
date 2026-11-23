@@ -152,8 +152,19 @@ The existing defaults are unchanged. For example, a client can set
 `runtime.common.activatedProposals: [65, 89, 96]` to add these instructions while
 retaining the default proposal flags; supplied lists replace the defaults.
 This feature does not enable Blob transactions, KZG, message hashes or block
-Blob gas fields. EIPs 4844 and 7516 remain unsupported. Expectations come from
-java-tron v4.8.2.3 source; live Java differential validation is pending.
+Blob gas fields. EIPs 4844 and 7516 remain unsupported.
+
+[103 captured Java P95/P89 cases](./test/testdata/javaTronHistory.json)
+include 64 P89 VM cases across P89/P96 combinations, 23 history-runtime cases
+and 16 installation/store cases. TVM tests replay the 87 execution cases on
+three TRON networks and Simple/cached-prefixed Merkle state, checking exact
+Energy, return bytes, storage and rollback. Boundary cases cover empty/full
+stacks, exact Energy limits and parent continuation after child failure.
+The history bytecode checks read windows, wrapped/unwritten slots, calldata
+length and its system-caller write branch. Repeated fixed-version Java captures
+are identical. Client tests validate installation/store results and native
+receipts/trace; this does not establish governance, full wallet settlement,
+physical-root compatibility or machine-time CPU limits.
 
 ### Proposal 96 (Osaka)
 

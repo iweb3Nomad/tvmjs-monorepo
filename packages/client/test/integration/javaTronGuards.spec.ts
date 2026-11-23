@@ -124,7 +124,10 @@ describe('captured Java guards through broadcast, receipt and trace', () => {
                   method: 'wallet/broadcasthex',
                   params: { transaction: wire },
                 })
-          assert.isTrue(reply.result, `${reply.code ?? ''}: ${reply.message ?? ''}`)
+          assert.isTrue(
+            reply.result,
+            'message' in reply ? reply.message : 'Error' in reply ? reply.Error : '',
+          )
           if (interval > 0) await node.tre.mine()
           const info = await provider.request({
             method: 'wallet/gettransactioninfobyid',

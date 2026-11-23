@@ -4,9 +4,8 @@ import { assert, describe, it } from 'vitest'
 
 import { TVMError, createTVM } from '../src/index.ts'
 
-// Source-derived expectations, not live Java results: java-tron v4.8.2.3
-// 5c449a18a2bb995d3b688d1587e664d909b473c7, OperationRegistry.appendCancunOperations,
-// OperationActions.blobHashAction/blobBaseFeeAction and EnergyCost tier constants.
+// Fixed java-tron v4.8.2.3 instruction expectations. javaTronHistory.spec.ts
+// independently replays the real Java P89/P96 and failure-boundary captures.
 describe.each([TronMainnet, TronNile, TronShasta])('Proposal 89 on $name', (chain) => {
   it.each([[], [96], [89], [89, 96]].map((ids) => ({ ids })))(
     'gates both instructions with proposals $ids',
