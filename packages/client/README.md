@@ -262,6 +262,27 @@ IDs. TVM tests replay the history-runtime cases at the recorded heights and
 slots. Captures use the actual Java utility, Storage and VM/Repository; they do
 not test maintenance governance or full Java wallet/resource settlement.
 
+### Native transaction resource settlement
+
+[36 signed Java transaction captures](./test/testdata/javaTronSettlement.json)
+exercise `Manager.processTransaction`, including signature/TAPOS validation,
+bandwidth charging, VM execution and Energy settlement. P97 on/off cases
+compare receipts, balance changes, resource usage/windows, origin subsidies,
+logs and storage with TVMJS broadcasts and historical trace. Accounts and
+contracts are seeded directly, and block references are synthetic; these
+cases do not validate staking actuators, consensus or maintenance governance.
+Local TAPOS/transaction IDs differ while serialized sizes and billing inputs
+match. Capture inputs, source, tools and environment are bound by hashes;
+repeated Java results are identical.
+
+Stake 2.0 updates recovery windows with P97 both off and on. During block
+execution resource billing uses the committed parent head's time. A Java
+v4.8.2.3 edge case is preserved: a successful zero-Energy call with origin
+subsidy can retain the origin's budget reservation in account usage, although
+the receipt bills zero Energy. This reservation rolls back if block production
+fails. Opcode Energy exhaustion returns detailed Java runtime text; its
+`OUT_OF_ENERGY` receipt result stays unchanged.
+
 ### Proposal 97 resource calculation
 
 Use `runtime.common.activatedProposals: [65, 96, 97]` to enable P97 while

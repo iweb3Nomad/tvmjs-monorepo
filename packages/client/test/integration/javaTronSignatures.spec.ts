@@ -214,10 +214,12 @@ describe('captured Java signature calls through permissions, receipts and trace'
             UNKNOWN: 'unknown',
             OUT_OF_ENERGY: 'out of gas',
           }
-          assert.strictEqual(
-            TronWeb.toUtf8(constant.result!.message!),
-            expected.detail ?? errors[expected.result],
-          )
+          const message = TronWeb.toUtf8(constant.result!.message!)
+          if (expected.result === 'OUT_OF_ENERGY') {
+            // These older Java captures omitted opcode failure text. Exact
+            // opcode details are compared in javaTronSettlement.spec.ts.
+            assert.match(message, /^Not enough energy for '[A-Z0-9]+' operation executing:/)
+          } else assert.strictEqual(message, expected.detail ?? errors[expected.result])
           assert.isUndefined(constant.energy_used)
           assert.isUndefined(constant.constant_result)
         }

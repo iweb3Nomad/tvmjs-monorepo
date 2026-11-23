@@ -69,8 +69,14 @@ function elapsed(lastMs: number, nowMs: number): bigint {
   return BigInt(Math.floor(nowMs / SLOT_MS) - Math.floor(lastMs / SLOT_MS))
 }
 
-function decayedAverage(state: ResourceState, nowMs: number, window: bigint): bigint {
-  let average = ceilLong(resourceValue(state.usage) * PRECISION, window)
+function decayedAverage(
+  state: ResourceState,
+  nowMs: number,
+  window: bigint,
+  harden = true,
+): bigint {
+  const product = resourceValue(state.usage) * PRECISION
+  let average = ceilLong(harden ? product : BigInt.asIntN(64, product), window)
   const delta = elapsed(state.lastMs, nowMs)
   if (delta !== 0n) {
     // P97 deliberately retains Java's double decay and Math.round(long).
@@ -85,9 +91,10 @@ function decayedAverage(state: ResourceState, nowMs: number, window: bigint): bi
 }
 
 /** ResourceProcessor.recovery / fixed-window increase(lastUsage, 0, ...). */
-export function recoverResource(state: ResourceState, nowMs: number): bigint {
+export function recoverResource(state: ResourceState, nowMs: number, harden = true): bigint {
   const window = resourceWindowSlots(state)
-  return resourceLong((decayedAverage(state, nowMs, window) * window) / PRECISION)
+  const product = decayedAverage(state, nowMs, window, harden) * window
+  return resourceLong((harden ? product : BigInt.asIntN(64, product)) / PRECISION)
 }
 
 /** Free/asset bandwidth uses the fixed window, without resizing an account. */
@@ -103,13 +110,14 @@ export function increaseFixedResource(
   return compactResource(resourceLong((average * RESOURCE_WINDOW) / PRECISION))
 }
 
-/** P97 account increase/increaseV2, including the persisted recovery window. */
+/** Account increase/increaseV2, preserving Java long wrap when P97 is disabled. */
 export function increaseResource(
   state: ResourceState,
   usage: ResourceAmount,
   nowMs: number,
   unfreezeDelay: boolean,
   optimized: boolean,
+  harden = true,
 ): ResourceState {
   if (!unfreezeDelay) {
     // BandwidthProcessor/useEnergy first recover to a long, then add usage
@@ -118,25 +126,30 @@ export function increaseResource(
     return { ...state, usage: increaseFixedResource(recovered, usage, nowMs), lastMs: nowMs }
   }
   const oldWindow = resourceWindowSlots(state)
-  const oldAverage = decayedAverage(state, nowMs, oldWindow)
+  const arithmetic = (value: bigint) => (harden ? value : BigInt.asIntN(64, value))
+  const oldAverage = decayedAverage(state, nowMs, oldWindow, harden)
   const added = resourceValue(usage)
-  const newAverage = ceilLong(added * PRECISION, RESOURCE_WINDOW)
-  const newUsage = resourceLong((oldAverage * oldWindow + newAverage * RESOURCE_WINDOW) / PRECISION)
-  const remaining = resourceLong((oldAverage * oldWindow) / PRECISION)
+  const newAverage = ceilLong(arithmetic(added * PRECISION), RESOURCE_WINDOW)
+  const newUsage = resourceLong(
+    arithmetic(oldAverage * oldWindow + newAverage * RESOURCE_WINDOW) / PRECISION,
+  )
+  const remaining = resourceLong(arithmetic(oldAverage * oldWindow) / PRECISION)
   let newWindow: bigint
   if (remaining === 0n) {
     newWindow = RESOURCE_WINDOW * (optimized ? WINDOW_PRECISION : 1n)
   } else if (optimized) {
     const remainWindow = windowV2(state) - elapsed(state.lastMs, nowMs) * WINDOW_PRECISION
     newWindow = ceilLong(
-      remaining * remainWindow + added * RESOURCE_WINDOW * WINDOW_PRECISION,
+      arithmetic(remaining * remainWindow + added * RESOURCE_WINDOW * WINDOW_PRECISION),
       newUsage,
     )
     if (newWindow > RESOURCE_WINDOW * WINDOW_PRECISION)
       newWindow = RESOURCE_WINDOW * WINDOW_PRECISION
   } else {
     const remainWindow = oldWindow - elapsed(state.lastMs, nowMs)
-    newWindow = resourceLong((remaining * remainWindow + added * RESOURCE_WINDOW) / newUsage)
+    newWindow = resourceLong(
+      arithmetic(remaining * remainWindow + added * RESOURCE_WINDOW) / newUsage,
+    )
   }
   return {
     usage: compactResource(newUsage),

@@ -296,6 +296,13 @@ physical roots or actual CPU deadlines.
 
 Before 4.7.1, a repeated 0x0a signer under different bytes adds its weight again, as java-tron did. Limits on actual CPU time are not modeled.
 
+Opcode Energy exhaustion keeps the `OUT_OF_GAS` error identifier and now
+sets `TVMError.detail` to Java's runtime message, including the opcode name,
+invocation limit, opcode charge and previously used Energy. Client receipts
+and constant-call errors expose that detail. Exact SSTORE failure messages
+are validated against real Java Manager transaction captures; this does not
+claim that every VM exception message has been mapped.
+
 ## Examples
 
 See the [examples](./examples/) folder for different meaningful examples on how to use the TVM package and invoke certain aspects of it, e.g. running a bytecode snippet, listening to events, or to activate an TVM with a certain EIP for experimental purposes.

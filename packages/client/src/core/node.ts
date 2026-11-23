@@ -1386,6 +1386,22 @@ export class NodeCore {
     }
 
     const energyUsed = execResult.executionGasUsed
+    if (
+      energyUsed === 0n &&
+      execResult.exceptionError === undefined &&
+      this.configState.chainParameters.unfreezeDelayDays > 0 &&
+      origin !== undefined &&
+      !origin.equals(params.caller) &&
+      creatorLimit > 0n
+    ) {
+      // VMActuator commits this reservation. TransactionTrace resets its local
+      // capsule, but a zero bill exits before persisting that reset in Java.
+      this.putResourceState(
+        origin,
+        'ENERGY',
+        this.increasedResource(origin, 'ENERGY', creatorLimit),
+      )
+    }
     // the origin's share settles first, from its staked energy alone — a
     // (100−p)/100 cut of the total, capped by its stake and per-call limit
     let originEnergyUsage = 0n
@@ -2755,6 +2771,11 @@ export class NodeCore {
     return { to, from }
   }
 
+  /** Java resource processors use the committed head while a block executes. */
+  private resourceTimeMs(): number {
+    return this.blockTimestampMs === undefined ? this.clock.nowMs() : this.head().timestampMs
+  }
+
   /** a ledger's usage as it reads right now, recovered over the window */
   private decayedUsage(
     entry:
@@ -2763,10 +2784,19 @@ export class NodeCore {
   ): ResourceAmount {
     if (entry === undefined) return 0
     const usage = entry.usedBytes ?? entry.used ?? 0
-    if (this.common.isActivatedProposal(97)) {
-      return compactResource(recoverResource({ ...entry, usage }, this.currentTimeMs()))
+    if (
+      this.common.isActivatedProposal(97) ||
+      this.configState.chainParameters.unfreezeDelayDays > 0
+    ) {
+      return compactResource(
+        recoverResource(
+          { ...entry, usage },
+          this.resourceTimeMs(),
+          this.common.isActivatedProposal(97),
+        ),
+      )
     }
-    return windowedUsage(Number(usage), entry.lastMs, this.currentTimeMs(), 0)
+    return windowedUsage(Number(usage), entry.lastMs, this.resourceTimeMs(), 0)
   }
 
   private fixedUsage(
@@ -2790,7 +2820,7 @@ export class NodeCore {
       windowOptimized: ledger?.windowOptimized,
       usage:
         (resource === 'BANDWIDTH' ? record?.stakedNet?.usedBytes : record?.energyLedger?.used) ?? 0,
-      lastMs: ledger?.lastMs ?? this.currentTimeMs(),
+      lastMs: ledger?.lastMs ?? this.resourceTimeMs(),
     }
   }
 
@@ -2814,9 +2844,10 @@ export class NodeCore {
     return increaseResource(
       this.resourceState(address, resource),
       amount,
-      this.currentTimeMs(),
+      this.resourceTimeMs(),
       delay,
       delay && this.configState.chainParameters.allowCancelAllUnfreezeV2 === 1,
+      this.common.isActivatedProposal(97),
     )
   }
 
@@ -2907,7 +2938,7 @@ export class NodeCore {
     if (BigInt(holderUsed) + BigInt(bytes) > BigInt(meta.freeAssetNetLimit)) return false
     const issuer = tronHexToAddress(`41${meta.ownerKey}`)
     if (!this.consumeStakedNet(issuer, bytes)) return false
-    const now = this.currentTimeMs()
+    const now = this.resourceTimeMs()
     const holderLedger = this.accounts.get(addressKey(holder))?.assetNet?.[meta.id]
     const record = this.recordFor(holder)
     record.assetNet = {
@@ -2952,7 +2983,10 @@ export class NodeCore {
     if (limit === 0n) return false
     const used = this.stakedNetUsedOf(address)
     if (BigInt(used) + BigInt(bytes) > limit) return false
-    if (this.common.isActivatedProposal(97)) {
+    if (
+      this.common.isActivatedProposal(97) ||
+      this.configState.chainParameters.unfreezeDelayDays > 0
+    ) {
       this.putResourceState(
         address,
         'BANDWIDTH',
@@ -2961,7 +2995,7 @@ export class NodeCore {
       return true
     }
     const ledger = this.accounts.get(addressKey(address))?.stakedNet
-    const now = this.currentTimeMs()
+    const now = this.resourceTimeMs()
     this.recordFor(address).stakedNet = {
       usedBytes: windowedUsage(Number(ledger?.usedBytes ?? 0), ledger?.lastMs ?? now, now, bytes),
       lastMs: now,
@@ -2972,8 +3006,11 @@ export class NodeCore {
   /** bill staked energy the execution already drew */
   chargeStakedEnergy(address: Address, units: bigint): void {
     const ledger = this.accounts.get(addressKey(address))?.energyLedger
-    const now = this.currentTimeMs()
-    if (this.common.isActivatedProposal(97)) {
+    const now = this.resourceTimeMs()
+    if (
+      this.common.isActivatedProposal(97) ||
+      this.configState.chainParameters.unfreezeDelayDays > 0
+    ) {
       this.putResourceState(address, 'ENERGY', this.increasedResource(address, 'ENERGY', units))
     } else
       this.recordFor(address).energyLedger = {
@@ -3004,7 +3041,7 @@ export class NodeCore {
     const used = this.getFreeBandwidthUsed(address)
     if (BigInt(used) + BigInt(bytes) <= BigInt(this.configState.chainParameters.freeNetLimit)) {
       const ledger = this.accounts.get(addressKey(address))?.bandwidth
-      const now = this.currentTimeMs()
+      const now = this.resourceTimeMs()
       this.recordFor(address).bandwidth = {
         usedBytes: this.fixedUsage(ledger?.usedBytes ?? 0, ledger?.lastMs ?? now, now, bytes),
         lastMs: now,

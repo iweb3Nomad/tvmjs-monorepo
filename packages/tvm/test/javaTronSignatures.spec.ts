@@ -131,7 +131,11 @@ for (const chain of [TronMainnet, TronNile, TronShasta]) {
             name: vector.name,
             energy: execResult.executionGasUsed.toString(),
             result: status(execResult.exceptionError?.error),
-            detail: execResult.exceptionError?.detail ?? null,
+            // These captures only recorded detail for protocol OUT_OF_TIME.
+            detail:
+              execResult.exceptionError?.error === TVMError.errorMessages.OUT_OF_TIME
+                ? (execResult.exceptionError.detail ?? null)
+                : null,
             returnValue: bytesToHex(execResult.returnValue).slice(2),
           }
           const expected = captured.cases[index]

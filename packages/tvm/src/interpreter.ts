@@ -181,6 +181,7 @@ export class Interpreter {
   private profilerOpts?: TVMProfilerOpts
   private performanceLogger: TVMPerformanceLogger
   private readonly _runCall: (message: Message) => Promise<TVMResult>
+  private readonly _initialGasLimit: bigint
   private _cachedOpcodes?: OpcodeMapEntry[]
 
   // TODO remove gasLeft as constructor argument
@@ -196,6 +197,7 @@ export class Interpreter {
     profilerOpts?: TVMProfilerOpts,
   ) {
     this._tvm = tvm
+    this._initialGasLimit = gasLeft
     this._runCall = runCall
     this._stateManager = stateManager
     this.common = this._tvm.common
@@ -656,6 +658,7 @@ export class Interpreter {
    * @throws if out of gas
    */
   useGas(amount: bigint, context?: string | Opcode): void {
+    const gasLeftBefore = this._runState.gasLeft
     this._runState.gasLeft -= amount
     if (this._tvm.DEBUG) {
       let tempString = ''
@@ -668,6 +671,12 @@ export class Interpreter {
     }
     if (this._runState.gasLeft < BIGINT_0) {
       this._runState.gasLeft = BIGINT_0
+      if (context !== undefined && typeof context !== 'string') {
+        throw new TVMError(
+          TVMError.errorMessages.OUT_OF_GAS,
+          `Not enough energy for '${context.fullName}' operation executing: curInvokeEnergyLimit[${this._initialGasLimit}], curOpEnergy[${amount}], usedEnergy[${this._initialGasLimit - gasLeftBefore}]`,
+        )
+      }
       trap(TVMError.errorMessages.OUT_OF_GAS)
     }
   }
