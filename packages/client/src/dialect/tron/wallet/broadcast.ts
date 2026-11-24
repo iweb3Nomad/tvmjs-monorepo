@@ -1,3 +1,4 @@
+import { TVMError } from '@tvmjs/tvm'
 import { bytesToHex, concatBytes, hexToBytes } from '@tvmjs/util'
 import { utils } from 'tronweb'
 
@@ -1029,6 +1030,13 @@ async function executeTransaction(
   }
   result.memoFeeSun = memoFeeSun
   result.multiSignFeeSun = multiSignFeeSun
+  if (chainParameters.allowTransactionFeePool === 1) {
+    result.packingFeeSun =
+      (bandwidth.source === 'burn' && !createsAccount ? bandwidth.feeSun : 0n) +
+      (result.execResult.exceptionError?.error === TVMError.errorMessages.OUT_OF_TIME
+        ? 0n
+        : result.energyFeeSun)
+  }
   // the system-contract fee for creating the recipient account, burned once
   // the transfer has gone through
   // a transfer pays this on top of what it moves; a contract that creates

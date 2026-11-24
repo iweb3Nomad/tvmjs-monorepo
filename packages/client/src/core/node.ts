@@ -3,7 +3,7 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import { createBlock, paramsBlock } from '@tvmjs/block'
 import { Common, Hardfork, TronMainnet, createCustomCommon } from '@tvmjs/common'
 import { MerkleStateManager } from '@tvmjs/statemanager'
-import { paramsTVM } from '@tvmjs/tvm'
+import { TVMError, paramsTVM } from '@tvmjs/tvm'
 import {
   Account,
   EthereumJSErrorWithoutCode,
@@ -272,6 +272,8 @@ export interface WriteResult {
   memoFeeSun?: bigint
   /** multi-signature fee, charged when the transaction carries more than one */
   multiSignFeeSun?: bigint
+  /** fees eligible for the producer pool, when that feature is enabled */
+  packingFeeSun?: bigint
 }
 
 /** the account-record permission shape, as the state manager round-trips it */
@@ -502,6 +504,10 @@ export class NodeCore {
   private adaptiveEnergy: AdaptiveEnergyState
   /** total TRX burned by fees, reported by getburntrx */
   burnedSun: bigint
+  /** fees awaiting the next block's producer reward */
+  feePoolSun: bigint
+  /** voter share reserved from fee-pool rewards; voting/withdrawal is unsupported */
+  feePoolVoterRewardSun: bigint
   /** Stake 2.0 delegations, keyed (from, to, locked) */
   readonly delegations: Map<string, DelegationEntry>
   /** (from, to) pairs with their latest delegation time, feeding the account index */
@@ -588,6 +594,8 @@ export class NodeCore {
     }
     this.generatedAccounts = structuredClone(source?.generatedAccounts ?? [])
     this.burnedSun = source?.burnedSun ?? 0n
+    this.feePoolSun = source?.feePoolSun ?? 0n
+    this.feePoolVoterRewardSun = source?.feePoolVoterRewardSun ?? 0n
     this.delegations = structuredClone(source?.delegations ?? new Map())
     this.delegationPairs = structuredClone(source?.delegationPairs ?? new Map())
     this.legacyDelegations = structuredClone(source?.legacyDelegations ?? new Map())
@@ -651,6 +659,12 @@ export class NodeCore {
     }
     if (configState.chainParameters.allowAdaptiveEnergy === 1 && !base.isForkVersionPassed('3.5')) {
       throw new TypeError('Adaptive Energy requires java-tron forkVersion 3.5 or later')
+    }
+    if (
+      configState.chainParameters.allowTransactionFeePool === 1 &&
+      !base.isForkVersionPassed('4.1.2')
+    ) {
+      throw new TypeError('Transaction fee pool requires java-tron forkVersion 4.1.2 or later')
     }
     const stateManager = new MerkleStateManager({ common: base })
 
@@ -774,6 +788,8 @@ export class NodeCore {
     // restores the whole of it.
     const root = await this.stateManager.getStateRoot()
     const burnedSun = this.burnedSun
+    const feePoolSun = this.feePoolSun
+    const feePoolVoterRewardSun = this.feePoolVoterRewardSun
     this.journal = undo
     let committed = false
     try {
@@ -788,6 +804,8 @@ export class NodeCore {
           for (let i = undo.length - 1; i >= start; i -= 1) undo[i]?.()
           undo.length = start
           this.burnedSun = burnedSun
+          this.feePoolSun = feePoolSun
+          this.feePoolVoterRewardSun = feePoolVoterRewardSun
         }
       } finally {
         this.journal = parentJournal
@@ -858,6 +876,18 @@ export class NodeCore {
   /** settle the block and standby payments into the producer allowance ledger */
   private accrueBlockReward(): void {
     const witness = tronHexToAddress(WITNESS_ADDRESS)
+    if (this.configState.chainParameters.allowTransactionFeePool === 1 && this.feePoolSun > 0n) {
+      // java-tron's TRANSACTION_FEE_POOL_PERIOD is one block. Keep the voter
+      // share reserved separately; this local chain has no vote/claim actuator.
+      const reward = this.feePoolSun
+      this.feePoolSun = 0n
+      const producer =
+        this.configState.chainParameters.allowChangeDelegation === 1
+          ? brokerageShareSun(reward, this.brokerageOf(witness))
+          : reward
+      this.creditAllowance(witness, producer)
+      this.feePoolVoterRewardSun += reward - producer
+    }
     if (this.configState.chainParameters.allowChangeDelegation !== 1) {
       this.creditAllowance(witness, BigInt(this.configState.chainParameters.witnessPayPerBlock))
       return
@@ -1433,9 +1463,10 @@ export class NodeCore {
       energyFeeSun = 0n
     } else if (energyFeeSun > 0n) {
       sender.balance -= energyFeeSun
-      // the energy fee leaves circulation the same way a burned bandwidth fee
-      // does, so the chain-wide destroyed total counts it
-      this.burnedSun += energyFeeSun
+      this.routeFee(
+        energyFeeSun,
+        execResult.exceptionError?.error !== TVMError.errorMessages.OUT_OF_TIME,
+      )
       await this.stateManager.putAccount(params.caller, sender)
     }
     // TRON settles energy before deleting contracts created and destroyed in this transaction.
@@ -3022,19 +3053,25 @@ export class NodeCore {
       return { source: 'free' }
     }
     const feeSun = BigInt(bytes) * BigInt(this.configState.chainParameters.transactionFee)
-    if (await this.deductBalance(address, feeSun)) {
+    if (await this.deductBalance(address, feeSun, true)) {
       return { source: 'burn', feeSun }
     }
     return { source: 'insufficient', feeSun }
   }
 
-  /** burn TRX from an account (issuance fees); false when insufficient */
-  async deductBalance(address: Address, amountSun: bigint): Promise<boolean> {
+  /** Send an already deducted fee to its pool or the destroyed total. */
+  private routeFee(amountSun: bigint, poolEligible: boolean): void {
+    if (poolEligible && this.configState.chainParameters.allowTransactionFeePool === 1) {
+      if (amountSun > 0n) this.feePoolSun = BigInt.asIntN(64, this.feePoolSun + amountSun)
+    } else this.burnedSun += amountSun
+  }
+
+  /** Deduct a fee; only ordinary bandwidth is pool-eligible here. */
+  async deductBalance(address: Address, amountSun: bigint, poolEligible = false): Promise<boolean> {
     const account = await this.stateManager.getAccount(address)
     if (account === undefined || account.balance < amountSun) return false
     account.balance -= amountSun
-    // every deduction here leaves circulation; refunds credit it back
-    this.burnedSun += amountSun
+    this.routeFee(amountSun, poolEligible)
     await this.stateManager.putAccount(address, account)
     await this.stateManager.flush()
     return true

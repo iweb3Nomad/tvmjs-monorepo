@@ -34,6 +34,7 @@ const CHAIN_PARAMETER_RANGES: Record<keyof ChainParameters, { floor: number; cei
   totalSignNum: { floor: 0 },
   updateAccountPermissionFee: { floor: 0, ceiling: 100_000_000_000 },
   multiSignFee: { floor: 0, ceiling: 100_000_000_000 },
+  allowTransactionFeePool: { floor: 0, ceiling: 1 },
   assetIssueFee: { floor: 0, ceiling: 100_000_000_000_000_000 },
   createAccountFee: { floor: 0, ceiling: 100_000_000_000_000_000 },
   createNewAccountFeeInSystemContract: { floor: 0, ceiling: 100_000_000_000_000_000 },

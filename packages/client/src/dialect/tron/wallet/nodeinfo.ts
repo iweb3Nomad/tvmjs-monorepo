@@ -257,7 +257,7 @@ export function registerNodeInfoHandlers(registry: Registry): void {
         { key: 'getMarketSellFee', value: 0 },
         { key: 'getMarketCancelFee', value: 0 },
         { key: 'getAllowPBFT', value: 0 },
-        { key: 'getAllowTransactionFeePool', value: 0 },
+        { key: 'getAllowTransactionFeePool', value: params.allowTransactionFeePool },
         { key: 'getMaxFeeLimit', value: params.maxFeeLimit },
         { key: 'getAllowOptimizeBlackHole', value: 1 },
         { key: 'getAllowNewResourceModel', value: params.allowNewResourceModel },

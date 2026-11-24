@@ -318,6 +318,32 @@ public pool; Java's final issuer write preserves its original per-asset holder
 ledger. Free and asset bandwidth recovery rounds to integer usage before adding
 new bytes, whether P97 is off or on.
 
+### Transaction fee pool
+
+Set `chainParameters.allowTransactionFeePool: 1` to collect ordinary paid
+bandwidth and eligible Energy fees for the block producer. It defaults to `0`
+and requires `forkVersion >= '4.1.2'`. Multisign, memo, account-creation fees
+and OUT_OF_TIME Energy fees remain burned. REVERT and OUT_OF_ENERGY Energy
+fees remain eligible for the pool. `TransactionInfo.packingFee` reports eligible
+fees and retains bigint precision on the program API.
+
+The pool pays at each block, including an empty block. With delegation enabled,
+the producer receives its configured brokerage and the remaining voter share
+stays reserved. With delegation disabled, the producer receives the whole pool.
+This does not add voting, voter claims or maintenance governance. The existing
+profile continues to use blackhole optimization; legacy blackhole accounting
+is outside this feature. Pending execution and failed blocks isolate these
+balances together with receipts and account changes.
+
+[76 real Java fee scenarios](./test/testdata/javaTronFees.json) compare 78 signed
+transactions across P97 and fee-pool switches, 1/2/3 signers, memo/creation fees,
+insufficient balances, successful/failed VM execution, and empty/nonempty block
+payout. Java runs Manager.processTransaction in an unsigned candidate block and
+invokes Manager's real reward payout; this is not full consensus validation.
+Accounts, permissions, stake and contracts are seeded explicitly. Repeated
+captures are identical. Local tests check pending isolation, failed-block retry,
+receipt/trace consistency and producer/voter-reserve/burn accounting.
+
 ### Proposal 97 resource calculation
 
 Use `runtime.common.activatedProposals: [65, 96, 97]` to enable P97 while

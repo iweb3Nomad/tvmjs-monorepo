@@ -325,6 +325,24 @@ describe('startup configuration validation', () => {
     assert.isFalse(nodeCore(node).common.isActivatedEIP(7939))
   })
 
+  it.each([
+    { forkVersion: '4.1.1', enabled: 0 },
+    { forkVersion: '4.1.1', enabled: 1 },
+    { forkVersion: '4.1.2', enabled: 1 },
+  ])('gates the fee pool at $forkVersion with value $enabled', async ({ forkVersion, enabled }) => {
+    const create = () =>
+      TronNode.create({
+        chainParameters: { allowTransactionFeePool: enabled },
+        runtime: { common: { eips: [], activatedProposals: [], forkVersion } },
+      })
+    if (enabled === 1 && forkVersion === '4.1.1') {
+      await rejects(create(), {
+        message: 'Transaction fee pool requires java-tron forkVersion 4.1.2 or later',
+      })
+    } else
+      assert.strictEqual((await create()).config.chainParameters.allowTransactionFeePool, enabled)
+  })
+
   it('rejects malformed Common parameters with the configuration path', async () => {
     for (const params of [null, [], false, 1, 'params']) {
       await rejects(
@@ -509,6 +527,11 @@ describe('startup configuration validation', () => {
       name: 'zero energy fee',
       initial: { chainParameters: { energyFee: 0 } },
       message: 'chainParameters.energyFee must be an integer of at least 1, got 0',
+    },
+    {
+      name: 'invalid fee-pool flag',
+      initial: { chainParameters: { allowTransactionFeePool: 2 } },
+      message: 'chainParameters.allowTransactionFeePool must be an integer between 0 and 1, got 2',
     },
     {
       name: 'negative new-account bandwidth rate',

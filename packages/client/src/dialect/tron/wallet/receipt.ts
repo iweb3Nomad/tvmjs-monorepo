@@ -108,6 +108,7 @@ export function buildTransactionInfo(
     blockTimeStamp: blockRecord.timestampMs,
     contractResult: [bytesToHex(result.returnValue).slice(2)],
   }
+  if ((result.packingFeeSun ?? 0n) > 0n) info.packingFee = result.packingFeeSun
   // the contract this transaction touched: the one it created, or the one it
   // named
   const called = tx.raw_data?.contract?.[0]

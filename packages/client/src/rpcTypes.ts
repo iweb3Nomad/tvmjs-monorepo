@@ -236,6 +236,8 @@ export interface TransactionInfo {
   blockNumber?: number
   blockTimeStamp?: number
   fee?: bigint
+  /** Eligible bandwidth/Energy fees when the transaction fee pool is enabled. */
+  packingFee?: bigint
   result?: string
   contractResult?: string[]
   contract_address?: string

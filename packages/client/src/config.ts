@@ -84,6 +84,8 @@ export interface ChainParameters {
   accountUpgradeCost: number
   /** sun burned when a transaction carries more than one signature */
   multiSignFee: number
+  /** route ordinary bandwidth and eligible Energy fees to block-producer rewards */
+  allowTransactionFeePool: number
   /** TRC-10 issuance fee in sun (getAssetIssueFee) */
   assetIssueFee: number
   createAccountFee: number
@@ -138,6 +140,7 @@ const DEFAULT_CHAIN_PARAMETERS: ChainParameters = requestKeyed({
   updateAccountPermissionFee: 100_000_000,
   accountUpgradeCost: 9_999_000_000,
   multiSignFee: 1_000_000,
+  allowTransactionFeePool: 0,
   assetIssueFee: 1_024_000_000,
   createAccountFee: 100_000,
   createNewAccountFeeInSystemContract: 1_000_000,

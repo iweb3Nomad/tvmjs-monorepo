@@ -39,6 +39,8 @@ export interface StateProbe {
   /** chain-wide staked weights, net/energy in TRX */
   stakeWeights: string
   burnedSun: string
+  feePoolSun: string
+  feePoolVoterRewardSun: string
   blockHashHistory: string
   adaptiveEnergy: string
 }
@@ -80,6 +82,8 @@ export async function probeState(node: TronNode): Promise<StateProbe> {
     legacyDelegationPairs: core.legacyDelegationPairKeys().join(','),
     stakeWeights: `${core.totalNetWeightTrx}/${core.totalEnergyWeightTrx}`,
     burnedSun: core.burnedSun.toString(),
+    feePoolSun: core.feePoolSun.toString(),
+    feePoolVoterRewardSun: core.feePoolVoterRewardSun.toString(),
     blockHashHistory: canonical(core['blockHashHistory']),
     adaptiveEnergy: canonical(core['adaptiveEnergy']),
   }
