@@ -43,7 +43,8 @@
     "test": "npm run tsc && npm run test:node",
     "test:node": "npx vitest run -c ../../config/vitest.config.mts",
     "tsc": "../../config/cli/ts-compile.sh",
-    "test:e2e": "npx tsx test/e2e/package.ts"
+    "test:e2e": "npx tsx test/e2e/package.ts",
+    "test:stability": "node --import tsx --conditions=typescript test/stability/run.ts"
   },
   "engines": {
     "node": ">=20"

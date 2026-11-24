@@ -1,0 +1,363 @@
+import assert from 'node:assert/strict'
+import { execFileSync, fork } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { cpus, platform, release, totalmem } from 'node:os'
+import { resolve } from 'node:path'
+import { performance } from 'node:perf_hooks'
+import { fileURLToPath } from 'node:url'
+
+import { fixture, json, operation, snapshot } from './model.ts'
+import type { Category } from './model.ts'
+
+const args = Object.fromEntries(
+  process.argv.slice(2).map((arg) => {
+    const split = arg.indexOf('=')
+    if (!arg.startsWith('--') || split < 0) throw new Error('Use --name=value options')
+    return [arg.slice(2, split), arg.slice(split + 1)]
+  }),
+)
+for (const name of Object.keys(args))
+  if (
+    ![
+      'seconds',
+      'clients',
+      'batch',
+      'warmup',
+      'min-transactions',
+      'max-rss-mib',
+      'output',
+    ].includes(name)
+  )
+    throw new Error(`Unknown option ${name}`)
+const number = (name: string, fallback: number) => {
+  const value = Number(args[name] ?? fallback)
+  if (!Number.isSafeInteger(value) || value < 1)
+    throw new RangeError(`${name} must be a positive integer`)
+  return value
+}
+const duration = number('seconds', 14400),
+  clients = number('clients', 50),
+  batchSize = number('batch', 100),
+  warmup = number('warmup', 900),
+  minTransactions = number('min-transactions', 1000000),
+  maxRss = number('max-rss-mib', 2048) * 1024 * 1024
+if (batchSize % 100 !== 0 || batchSize > 10000 || clients > 1000)
+  throw new RangeError('batch must be a multiple of 100 up to 10000; clients at most 1000')
+const output = resolve(args.output ?? `/private/tmp/tvmjs-v130-stability-${Date.now()}`)
+mkdirSync(output, { recursive: true })
+const entry = fileURLToPath(new URL('./server.ts', import.meta.url))
+const child = fork(entry, [], {
+  execArgv: ['--import', 'tsx', '--conditions=typescript'],
+  stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
+})
+child.stdout?.on('data', (text) => appendFileSync(resolve(output, 'server.log'), text))
+child.stderr?.on('data', (text) => appendFileSync(resolve(output, 'server.log'), text))
+let failure: string | undefined,
+  readyResolve: (value: any) => void = () => {},
+  sequence = 0,
+  requestID = 0
+let loadStarted: number | undefined
+process.once('SIGINT', () => {
+  failure = 'Interrupted by SIGINT'
+})
+process.once('SIGTERM', () => {
+  failure = 'Interrupted by SIGTERM'
+})
+const ready = new Promise<any>((resolve) => {
+  readyResolve = resolve
+})
+const pending = new Map<
+  number,
+  {
+    resolve: (value: any) => void
+    reject: (error: Error) => void
+    timer: ReturnType<typeof setTimeout>
+  }
+>()
+const samples: any[] = [],
+  latencies: number[] = Array.from({ length: 6001 }, () => 0)
+const counters: Record<Category, number> = { native: 0, contract: 0, failure: 0, debug: 0 }
+let completed = 0,
+  transactions = 0,
+  timeouts = 0,
+  checks = 0,
+  traces = 0,
+  requestsOver5s = 0,
+  latencyMax = 0,
+  elapsedMs = 0
+child.on('message', (message: any) => {
+  if (message.kind === 'ready') readyResolve(message)
+  else if (message.kind === 'fatal') failure = String(message.error)
+  else if (message.kind === 'metrics') {
+    const sample = { ...message, supervisor: process.memoryUsage() }
+    samples.push(sample)
+    appendFileSync(resolve(output, 'metrics.jsonl'), JSON.stringify(sample) + '\n')
+    if (message.rss > maxRss) failure = `server RSS ${message.rss} exceeded limit ${maxRss}`
+    if (sample.supervisor.rss > maxRss)
+      failure = `supervisor RSS ${sample.supervisor.rss} exceeded limit ${maxRss}`
+  } else if (message.id !== undefined) {
+    const item = pending.get(message.id)
+    if (item) {
+      clearTimeout(item.timer)
+      pending.delete(message.id)
+      if (message.error) item.reject(new Error(message.error))
+      else item.resolve(message)
+    }
+  }
+})
+child.on('exit', (code) => {
+  if (code !== 0) failure = `server exited with code ${code}`
+  for (const item of pending.values()) {
+    clearTimeout(item.timer)
+    item.reject(new Error(failure ?? 'server exited'))
+  }
+  pending.clear()
+})
+const command = (kind: string) =>
+  new Promise<any>((resolve, reject) => {
+    const id = ++requestID
+    const timer = setTimeout(() => {
+      pending.delete(id)
+      reject(new Error(`${kind} command timed out`))
+    }, 30000)
+    pending.set(id, { resolve, reject, timer })
+    child.send({ id, kind })
+  })
+const normalize = (text: string) => {
+  const state = JSON.parse(text)
+  delete state.dbEntries
+  return state
+}
+const percentile = (p: number) => {
+  const total = latencies.reduce((a, b) => a + b, 0)
+  let n = 0
+  for (let i = 0; i < latencies.length; i++) {
+    n += latencies[i]
+    if (n >= total * p) return i
+  }
+  return 0
+}
+const median = (values: number[]) => {
+  const sorted = [...values].sort((a, b) => a - b)
+  return sorted[Math.floor(sorted.length / 2)] ?? 0
+}
+let url = '',
+  traceID: string | undefined,
+  lastHead: { number: string; blockID: string } = { number: '0', blockID: '' }
+const begin = performance.now(),
+  startedAt = new Date().toISOString()
+try {
+  const server = await Promise.race([
+    ready,
+    new Promise((_, reject) =>
+      setTimeout(() => reject(new Error('server startup timeout')), 30000).unref(),
+    ),
+  ])
+  url = server.url
+  lastHead = JSON.parse(server.state).head
+  const reference = await fixture()
+  assert.deepEqual(normalize(server.state), normalize(json(await snapshot(reference.core))))
+  await command('start')
+  const loadStart = performance.now()
+  loadStarted = loadStart
+  while (performance.now() - loadStart < duration * 1000 && !failure) {
+    const operations = Array.from({ length: batchSize }, () =>
+      operation(sequence++, lastHead, traceID),
+    )
+    const byID = new Map(operations.filter((o) => o.tx !== undefined).map((o) => [o.tx!.txID, o]))
+    let next = 0
+    await Promise.all(
+      Array.from({ length: Math.min(clients, batchSize) }, async () => {
+        for (;;) {
+          const i = next++
+          if (i >= operations.length) return
+          const op = operations[i],
+            start = performance.now()
+          const rpc = op.method.startsWith('debug_')
+          try {
+            const response = await fetch(`${url}/${rpc ? 'tre' : op.method}`, {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify(
+                rpc
+                  ? { jsonrpc: '2.0', id: i + 1, method: op.method, params: op.params }
+                  : op.params,
+              ),
+              signal: AbortSignal.timeout(5000),
+            })
+            assert.equal(response.status, 200)
+            const body = await response.json()
+            if (rpc) {
+              assert.equal(body.error, undefined)
+              assert.equal(body.result.failed, false)
+              traces++
+            } else if (op.tx) assert.equal(body.result, true, JSON.stringify(body))
+            else assert.equal(body.result?.result, true, JSON.stringify(body))
+            counters[op.category]++
+            completed++
+          } catch (error) {
+            if (String(error).includes('Timeout')) timeouts++
+            throw error
+          } finally {
+            const ms = performance.now() - start
+            latencyMax = Math.max(latencyMax, ms)
+            if (ms > 5000) requestsOver5s++
+            latencies[Math.min(6000, Math.ceil(ms))]++
+          }
+        }
+      }),
+    )
+    const actual = await command('snapshot')
+    assert.equal(actual.committed.length, byID.size)
+    for (const txID of actual.committed) {
+      const op = byID.get(txID)
+      assert.notEqual(op?.tx, undefined, `unexpected commit ${txID}`)
+      const reply = await reference.provider.request({
+        method: 'wallet/broadcasttransaction',
+        params: op!.tx!,
+      })
+      assert.equal(reply.result, true, `reference rejected ${txID}`)
+      const receipt = await reference.provider.request({
+        method: 'wallet/gettransactioninfobyid',
+        params: { value: txID },
+      })
+      const result = receipt.receipt?.result ?? 'SUCCESS'
+      assert.equal(result, op!.expected, `${op!.category} ${txID}`)
+      transactions++
+      if (op!.category === 'contract') traceID = txID
+    }
+    assert.deepEqual(normalize(actual.state), normalize(json(await snapshot(reference.core))))
+    checks++
+    lastHead = JSON.parse(actual.state).head
+    elapsedMs = performance.now() - loadStart
+    writeFileSync(
+      resolve(output, 'progress.json'),
+      JSON.stringify(
+        {
+          phase: 'running',
+          startedAt,
+          elapsedSeconds: elapsedMs / 1000,
+          completed,
+          transactions,
+          checks,
+          counters,
+          traceRequests: traces,
+          requestsOver5s,
+          latencyP99Ms: percentile(0.99),
+          rss: samples.at(-1)?.rss ?? null,
+          head: lastHead,
+        },
+        null,
+        2,
+      ) + '\n',
+    )
+  }
+  elapsedMs = performance.now() - loadStart
+} catch (error) {
+  failure = error instanceof Error ? error.stack : String(error)
+} finally {
+  if (loadStarted !== undefined) elapsedMs = performance.now() - loadStarted
+  try {
+    if (child.connected) await command('stop')
+  } catch (error) {
+    failure ??= String(error)
+    child.kill('SIGTERM')
+  }
+  const settled = samples.filter((s) => s.elapsedMs >= warmup * 1000)
+  const first = settled.filter((s) => s.elapsedMs <= (settled[0]?.elapsedMs ?? 0) + 300000)
+  const last = settled.filter((s) => s.elapsedMs >= (settled.at(-1)?.elapsedMs ?? 0) - 300000)
+  const baseline = median(first.map((s) => s.rss)),
+    end = median(last.map((s) => s.rss)),
+    drift =
+      baseline > 0 && first.at(-1)?.elapsedMs < last[0]?.elapsedMs
+        ? (end / baseline - 1) * 100
+        : null
+  const loop = samples.at(-1)?.loopP99Ms ?? null
+  const gates = {
+    duration: elapsedMs >= 14400000,
+    concurrency: clients >= 50,
+    transactions: transactions >= 1000000,
+    configuredMinimum: transactions >= minTransactions,
+    noUnexpectedErrors: failure === undefined,
+    noHangs: timeouts === 0 && requestsOver5s === 0,
+    eventLoopP99: loop !== null && loop <= 30,
+    memory: warmup >= 900 && drift !== null && settled.length >= 2 && drift <= 8,
+    stateChecks: checks > 0,
+    lightweightDiagnostics: false,
+    productionSwapWorkload: false,
+  }
+  const report = {
+    schemaVersion: 1,
+    startedAt,
+    finishedAt: new Date().toISOString(),
+    status: failure ? 'failed' : 'completed',
+    formalAcceptance: Object.values(gates).every(Boolean),
+    failure: failure ?? null,
+    configuration: {
+      durationSeconds: duration,
+      clients,
+      batchSize,
+      warmupSeconds: warmup,
+      minTransactions,
+      maxRssBytes: maxRss,
+    },
+    observed: {
+      elapsedSeconds: elapsedMs / 1000,
+      wallSeconds: (performance.now() - begin) / 1000,
+      completed,
+      transactions,
+      counters,
+      checks,
+      traceRequests: traces,
+      timeouts,
+      requestsOver5s,
+      latencyP99Ms: percentile(0.99),
+      latencyMaxMs: latencyMax,
+      eventLoopP99Ms: loop,
+      rssMedianAfterWarmup: baseline,
+      rssMedianEnd: end,
+      rssDriftPercent: drift,
+      lastServerMetrics: samples.at(-1) ?? null,
+    },
+    gates,
+    environment: {
+      files: Object.fromEntries(
+        ['run.ts', 'server.ts', 'model.ts', 'Workload.sol', 'contracts.json'].map((name) => [
+          name,
+          createHash('sha256')
+            .update(readFileSync(new URL(name, import.meta.url)))
+            .digest('hex'),
+        ]),
+      ),
+      node: process.version,
+      platform: platform(),
+      release: release(),
+      cpus: cpus().length,
+      memoryBytes: totalmem(),
+      commit: execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(),
+      harnessSha256: createHash('sha256')
+        .update(readFileSync(fileURLToPath(import.meta.url)))
+        .digest('hex'),
+    },
+    limitations: [
+      'Lightweight diagnostic API is not implemented; debug trace/constant reads are measured instead.',
+      'Router is a small deterministic constant-product fixture, not Uniswap/SunSwap.',
+      'All canonical history is retained; no hidden reset, pruning or node rotation.',
+      'Server memory is measured in a separate process; reference replay and HTTP load run in the parent.',
+      'Serial reference replay checks roots and ledgers between concurrent batches, introducing verification pauses.',
+      'Fixture bytecode uses pinned standard Solidity targeting Paris; not a TRON compiler differential.',
+    ],
+  }
+  writeFileSync(resolve(output, 'report.json'), JSON.stringify(report, null, 2) + '\n')
+  process.stdout.write(
+    JSON.stringify({
+      output,
+      status: report.status,
+      formalAcceptance: report.formalAcceptance,
+      observed: report.observed,
+      failure: report.failure,
+    }) + '\n',
+  )
+  if (failure) process.exitCode = 1
+}
