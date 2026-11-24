@@ -59,6 +59,7 @@ describe('startup configuration validation', () => {
     'totalEnergyCurrentLimit',
     'totalSignNum',
     'createNewAccountBandwidthRate',
+    'publicNetLimit',
   ] as const)('rejects unsafe chain parameter %s in programmatic configuration', async (name) => {
     await rejects(TronNode.create({ chainParameters: { [name]: Number.MAX_SAFE_INTEGER + 1 } }), {
       name: 'RangeError',
@@ -66,16 +67,18 @@ describe('startup configuration validation', () => {
     })
   })
 
-  it.each(['transactionFee', 'energyFee', 'createNewAccountBandwidthRate'] as const)(
-    'preserves the maximum safe integer for chain parameter %s',
-    async (name) => {
-      const node = await TronNode.create({
-        chainParameters: { [name]: Number.MAX_SAFE_INTEGER },
-      })
-      assert.strictEqual(node.config.chainParameters[name], Number.MAX_SAFE_INTEGER)
-      assert.strictEqual(BigInt(node.config.chainParameters[name]), 9_007_199_254_740_991n)
-    },
-  )
+  it.each([
+    'transactionFee',
+    'energyFee',
+    'createNewAccountBandwidthRate',
+    'publicNetLimit',
+  ] as const)('preserves the maximum safe integer for chain parameter %s', async (name) => {
+    const node = await TronNode.create({
+      chainParameters: { [name]: Number.MAX_SAFE_INTEGER },
+    })
+    assert.strictEqual(node.config.chainParameters[name], Number.MAX_SAFE_INTEGER)
+    assert.strictEqual(BigInt(node.config.chainParameters[name]), 9_007_199_254_740_991n)
+  })
 
   it('accepts optional variables together while retaining configured values', async () => {
     const node = await TronNode.create({
@@ -532,6 +535,11 @@ describe('startup configuration validation', () => {
       name: 'invalid fee-pool flag',
       initial: { chainParameters: { allowTransactionFeePool: 2 } },
       message: 'chainParameters.allowTransactionFeePool must be an integer between 0 and 1, got 2',
+    },
+    {
+      name: 'negative public bandwidth quota',
+      initial: { chainParameters: { publicNetLimit: -1 } },
+      message: 'chainParameters.publicNetLimit must be an integer of at least 0, got -1',
     },
     {
       name: 'negative new-account bandwidth rate',

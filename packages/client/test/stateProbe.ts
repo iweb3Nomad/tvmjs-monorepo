@@ -43,6 +43,7 @@ export interface StateProbe {
   feePoolVoterRewardSun: string
   blockHashHistory: string
   adaptiveEnergy: string
+  publicBandwidth: string
 }
 
 /** JSON with sorted keys and stringified bigints: content, not identity */
@@ -86,5 +87,6 @@ export async function probeState(node: TronNode): Promise<StateProbe> {
     feePoolVoterRewardSun: core.feePoolVoterRewardSun.toString(),
     blockHashHistory: canonical(core['blockHashHistory']),
     adaptiveEnergy: canonical(core['adaptiveEnergy']),
+    publicBandwidth: canonical(core['publicBandwidth']),
   }
 }

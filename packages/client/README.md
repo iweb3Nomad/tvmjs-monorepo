@@ -344,14 +344,42 @@ Accounts, permissions, stake and contracts are seeded explicitly. Repeated
 captures are identical. Local tests check pending isolation, failed-block retry,
 receipt/trace consistency and producer/voter-reserve/burn accounting.
 
+### Shared free bandwidth and block resource settlement
+
+Free bandwidth requires both the sender's `freeNetLimit` and the chain-wide
+`publicNetLimit` to cover the whole transaction. The shared limit defaults to
+`14_400_000_000`. When either quota is exhausted, billing falls back to the
+sender's paid bandwidth; staked bandwidth is tried before either free quota.
+Shared usage recovers over the fixed daily window, and failed transactions or
+blocks preserve the previous ledger. Empty blocks do not persist unused decay.
+
+VM frozen-Energy budgets use whole-TRX weights, including caller and origin
+subsidies. Wallet Stake 2.0 resource queries retain fractional weights. For
+example, a stake below 1 TRX can produce a nonzero wallet resource quota while
+contributing no Energy to the VM's execution budget. Pending block Energy starts
+from zero. Adaptive updates observe the committed parent's slot and run once
+after all transactions; the updated limit applies to subsequent blocks.
+
+[42 real Java block-resource sequences](./test/testdata/javaTronBlockResources.json)
+cover 88 candidate-block boundaries and 74 signed transactions with P97 off/on.
+They compare shared usage/time, caller/origin resources/windows, costs, receipts,
+Energy averages/current limits and fee rewards. Mixed successful and failed
+execution, empty blocks, fractional stake and lower/upper clamps are included.
+The Java collector runs Manager.processTransaction, EnergyProcessor boundary
+updates and Manager's reward payout in processBlock order, then advances the
+stored head. This validates those stages together; it does not run complete
+processBlock consensus/maintenance or compare physical roots. Fixtures seed
+accounts, contracts, stake and starting resource state explicitly. Offline tests
+also verify pending isolation, trace and rollback/retry after actual block sealing.
+
 ### Proposal 97 resource calculation
 
 Use `runtime.common.activatedProposals: [65, 96, 97]` to enable P97 while
 retaining the default gates. P97 requires `forkVersion >= '4.8.2'` and remains
 off by default. It applies exact integer conversions and int64 result checks
 to supported bandwidth/Energy quotas, usage and account recovery windows.
-Stake 1.0 quotas use whole-TRX weights; Stake 2.0 preserves fractional weights
-until the final division. Usage transferred by wallet undelegation carries
+Wallet Stake 1.0 quotas use whole-TRX weights; Stake 2.0 queries preserve fractional
+weights until the final division. VM budgets use whole-TRX weights as described above. Usage transferred by wallet undelegation carries
 its remaining recovery window. The original Java double decay and wallet
 delegation-ratio calculations remain in use under P97.
 

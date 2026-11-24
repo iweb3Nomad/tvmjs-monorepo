@@ -502,6 +502,7 @@ export class NodeCore {
   private maintenanceInProgress: boolean
   private blockHashHistory: { attempted: boolean; installed: boolean }
   private adaptiveEnergy: AdaptiveEnergyState
+  private publicBandwidth: { usedBytes: ResourceAmount; lastMs: number }
   /** total TRX burned by fees, reported by getburntrx */
   burnedSun: bigint
   /** fees awaiting the next block's producer reward */
@@ -593,6 +594,7 @@ export class NodeCore {
       }),
     }
     this.generatedAccounts = structuredClone(source?.generatedAccounts ?? [])
+    this.publicBandwidth = { ...(source?.publicBandwidth ?? { usedBytes: 0, lastMs: 0 }) }
     this.burnedSun = source?.burnedSun ?? 0n
     this.feePoolSun = source?.feePoolSun ?? 0n
     this.feePoolVoterRewardSun = source?.feePoolVoterRewardSun ?? 0n
@@ -1036,6 +1038,7 @@ export class NodeCore {
       this,
     )
     pending.blockTimestampMs = this.head().timestampMs
+    pending.resetBlockEnergyUsage()
     for (const transaction of this.pendingTransactions.values()) {
       try {
         await pending.transact(() => transaction.execute(pending))
@@ -1337,7 +1340,7 @@ export class NodeCore {
     const callValue = params.value ?? 0n
     const spendable = senderBalance > callValue ? senderBalance - callValue : 0n
     const requested = params.energyLimit ?? this.configState.runtime.maxEnergyLimitForConstant
-    const stakeEnergyLeft = this.stakedEnergyLeftOf(params.caller)
+    const stakeEnergyLeft = this.vmEnergyLeftOf(params.caller)
     const affordable = stakeEnergyLeft + spendable / energyFee
     const callerLimit = requested < affordable ? requested : affordable
 
@@ -1356,7 +1359,7 @@ export class NodeCore {
       origin !== undefined && addressKey(origin) !== addressKey(params.caller) && percent < 100
     let creatorLimit = 0n
     if (originShares && origin !== undefined) {
-      const originLeft = this.stakedEnergyLeftOf(origin)
+      const originLeft = this.vmEnergyLeftOf(origin)
       const originCap = BigInt(meta?.originEnergyLimit ?? 0)
       const bounded = originLeft < originCap ? originLeft : originCap
       if (percent <= 0) {
@@ -1437,7 +1440,7 @@ export class NodeCore {
     let originEnergyUsage = 0n
     if (origin !== undefined && !origin.equals(params.caller) && energyUsed > 0n) {
       const share = (energyUsed * BigInt(100 - percent)) / 100n
-      const originLeft = this.stakedEnergyLeftOf(origin)
+      const originLeft = this.vmEnergyLeftOf(origin)
       const originCap = BigInt(meta?.originEnergyLimit ?? 0)
       originEnergyUsage = share
       if (originLeft < originEnergyUsage) originEnergyUsage = originLeft
@@ -2977,6 +2980,34 @@ export class NodeCore {
     return left > 0n ? left : 0n
   }
 
+  /** RepositoryImpl's VM budget uses whole-TRX weights even with Stake 2.0. */
+  private vmEnergyLeftOf(address: Address): bigint {
+    const record = this.accounts.get(addressKey(address))
+    const balance =
+      (record?.frozenV2?.energy ?? 0n) +
+      (record?.acquired?.energy ?? 0n) +
+      (record?.frozenLegacy?.energy?.amount ?? 0n) +
+      (record?.acquiredLegacy?.energy ?? 0n)
+    let limit = 0n
+    if (balance >= TRX_SUN && this.totalEnergyWeightTrx > 0n) {
+      limit = this.common.isActivatedProposal(97)
+        ? resourceGlobalLimit(
+            balance,
+            this.totalEnergyCurrentLimit,
+            this.totalEnergyWeightTrx,
+            false,
+          )
+        : BigInt(
+            Math.trunc(
+              Number(balance / TRX_SUN) *
+                (Number(this.totalEnergyCurrentLimit) / Number(this.totalEnergyWeightTrx)),
+            ),
+          )
+    }
+    const left = limit - BigInt(this.stakedEnergyUsedOf(address))
+    return left > 0n ? left : 0n
+  }
+
   /** bill staked bandwidth; false when the quota cannot cover the bytes */
   consumeStakedNet(address: Address, bytes: ResourceAmount): boolean {
     const limit = this.stakedNetLimitOf(address)
@@ -3043,11 +3074,23 @@ export class NodeCore {
       return { source: 'staked' }
     }
     const used = this.getFreeBandwidthUsed(address)
-    if (BigInt(used) + BigInt(bytes) <= BigInt(this.configState.chainParameters.freeNetLimit)) {
+    const publicUsed = this.decayedUsage(this.publicBandwidth)
+    if (
+      BigInt(used) + BigInt(bytes) <= BigInt(this.configState.chainParameters.freeNetLimit) &&
+      BigInt(publicUsed) + BigInt(bytes) <= BigInt(this.configState.chainParameters.publicNetLimit)
+    ) {
       const ledger = this.accounts.get(addressKey(address))?.bandwidth
       const now = this.resourceTimeMs()
       this.recordFor(address).bandwidth = {
         usedBytes: this.fixedUsage(ledger?.usedBytes ?? 0, ledger?.lastMs ?? now, now, bytes),
+        lastMs: now,
+      }
+      const previous = this.publicBandwidth
+      this.recordUndo(() => {
+        this.publicBandwidth = previous
+      })
+      this.publicBandwidth = {
+        usedBytes: this.fixedUsage(publicUsed, now, now, bytes),
         lastMs: now,
       }
       return { source: 'free' }
