@@ -580,66 +580,67 @@ describe('blockchain test', () => {
     )
   })
 
-  it('persists reverted canonical head after delBlock and reopens cleanly', async () => {
-    const common = new Common({ chain: TronMainnet })
-    const genesisBlock = createBlock({}, { common })
-    const db = new MapDB()
+  it.each([false, true])(
+    'reopens all rewound heads after delBlock (hardforkByHeadBlockNumber=%s)',
+    async (hardforkByHeadBlockNumber) => {
+      const common = new Common({ chain: TronMainnet })
+      const genesisBlock = createBlock({}, { common })
+      const db = new MapDB()
 
-    const bc1 = await createBlockchain({
-      db,
-      common,
-      genesisBlock,
-      validateBlocks: false,
-      validateConsensus: false,
-    })
-    const genesis = await bc1.getCanonicalHeadBlock()
+      const reopen = () =>
+        createBlockchain({
+          db,
+          common: common.copy(),
+          genesisBlock,
+          hardforkByHeadBlockNumber,
+          validateBlocks: false,
+          validateConsensus: false,
+        })
+      const bc1 = await reopen()
+      const genesis = await bc1.getCanonicalHeadBlock()
 
-    const b1 = createBlock(
-      {
-        header: {
-          number: 1n,
-          parentHash: genesis.hash(),
-          timestamp: genesis.header.timestamp + 1n,
+      const b1 = createBlock(
+        {
+          header: {
+            number: 1n,
+            parentHash: genesis.hash(),
+            timestamp: genesis.header.timestamp + 1n,
+          },
         },
-      },
-      { common },
-    )
-    const b2 = createBlock(
-      { header: { number: 2n, parentHash: b1.hash(), timestamp: b1.header.timestamp + 1n } },
-      { common },
-    )
-    await bc1.putBlock(b1)
-    await bc1.putBlock(b2)
-    assert.strictEqual((await bc1.getCanonicalHeadBlock()).header.number, 2n)
+        { common },
+      )
+      const b2 = createBlock(
+        { header: { number: 2n, parentHash: b1.hash(), timestamp: b1.header.timestamp + 1n } },
+        { common },
+      )
+      await bc1.putBlock(b1)
+      await bc1.putBlock(b2)
+      await bc1.setIteratorHead('sync', b2.hash())
+      const assertHeads = async (
+        chain: typeof bc1,
+        canonical: Uint8Array,
+        iterator: Uint8Array,
+      ) => {
+        assert.deepEqual((await chain.getCanonicalHeadBlock()).hash(), canonical)
+        assert.deepEqual((await chain.getCanonicalHeadHeader()).hash(), canonical)
+        assert.deepEqual((await chain.getIteratorHead('sync')).hash(), iterator)
+      }
+      await assertHeads(bc1, b2.hash(), b2.hash())
 
-    // 1. 删除规范链区块 2
-    await bc1.delBlock(b2.hash())
-    assert.strictEqual((await bc1.getCanonicalHeadBlock()).header.number, 1n)
+      await bc1.delBlock(b2.hash())
+      await assertHeads(bc1, b1.hash(), b1.hash())
 
-    // 2. 重新从数据库打开，验证不再抛出缺失 Header 异常，且链头正确恢复为区块 1
-    const bc2 = await createBlockchain({
-      db,
-      common,
-      genesisBlock,
-      validateBlocks: false,
-      validateConsensus: false,
-    })
-    const headBlock = await bc2.getCanonicalHeadBlock()
-    assert.strictEqual(
-      headBlock.header.number,
-      1n,
-      'Reopened blockchain must recognize block 1 as head',
-    )
-    assert.deepEqual(headBlock.hash(), b1.hash())
+      const bc2 = await reopen()
+      await assertHeads(bc2, b1.hash(), b1.hash())
 
-    // 3. 验证可以无误导入后续新区块
-    const b2New = createBlock(
-      { header: { number: 2n, parentHash: b1.hash(), timestamp: b1.header.timestamp + 2n } },
-      { common },
-    )
-    await bc2.putBlock(b2New)
-    assert.strictEqual((await bc2.getCanonicalHeadBlock()).header.number, 2n)
-  })
+      const b2New = createBlock(
+        { header: { number: 2n, parentHash: b1.hash(), timestamp: b1.header.timestamp + 2n } },
+        { common },
+      )
+      await bc2.putBlock(b2New)
+      await assertHeads(bc2, b2New.hash(), b1.hash())
+    },
+  )
 
   it('should put one block at a time', async () => {
     const blocks = generateBlocks(15)
