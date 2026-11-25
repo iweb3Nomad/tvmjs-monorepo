@@ -492,12 +492,41 @@ In HTTP JSON-RPC requests, `code`, `slot`, and `value` are `0x`-prefixed hexadec
 
 | Method | Parameters | Result |
 | --- | --- | --- |
-| `debug_traceTransaction` | `[txid, options?]` | Execution status, VM energy usage (`gas`), return value, and opcode trace (`structLogs`). |
+| `debug_traceTransaction` | `[txid, options?]` | By default (`tracer: 'structLogger'`), execution status, VM energy usage (`gas`), return value, and opcode trace (`structLogs`). With `tracer: 'diagnostic'`, a versioned lightweight execution and failure summary (`TransactionDiagnosticTrace`). |
 | `debug_storageRangeAt` | `[block, txIndex, address, startKey, limit]` | Current storage entries and a `nextKey` pagination cursor. |
 
 In HTTP JSON-RPC requests, `txid` is a 32-byte hexadecimal string with a `0x` prefix.
 
-Traces include all steps and all memory words by default, subject to the node's allocation budget. `limit` accepts a non-negative safe integer: `0` means unlimited steps, and a positive value captures only the first requested number of steps while execution continues. `failed` describes transaction execution, independently of an explicit capture limit. `disableStorage`, `disableMemory` and `disableStack` accept booleans. `timeout` accepts a positive number in milliseconds or a duration string with `ms`, `s`, `m` or `h` units (default `5s`, maximum `24h`); expiration returns an error. Invalid options return JSON-RPC `-32602`.
+Traces include all steps and all memory words by default (`tracer: 'structLogger'`), subject to the node's allocation budget. `limit` accepts a non-negative safe integer: `0` means unlimited steps, and a positive value captures only the first requested number of steps while execution continues. `failed` describes transaction execution, independently of an explicit capture limit. `disableStorage`, `disableMemory` and `disableStack` accept booleans. `timeout` accepts a positive number in milliseconds or a duration string with `ms`, `s`, `m` or `h` units (default `5s`, maximum `24h`); expiration returns an error. Invalid options return JSON-RPC `-32602`.
+
+#### Lightweight diagnostic tracer (`tracer: 'diagnostic'`)
+
+Inspired by Hardhat/geth tracers, passing `{ tracer: 'diagnostic', tracerConfig? }` replays the transaction in isolation without collecting per-step `structLogs` snapshots, reducing memory overhead for long-running calls while preserving timeout guards and call/return-data budgets.
+
+`tracerConfig` (only valid when `tracer` is `'diagnostic'`):
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `includeCalls` | `true` | Include aggregated call frames in `calls`. Set to `false` for minimal summaries. |
+| `maxCallFrames` | `256` | Positive safe integer cap on recorded `calls` entries before marking `callsTruncated: true`. |
+| `maxReturnDataBytes` | `4096` | Non-negative safe integer cap on captured raw revert/return bytes (`truncated: true` if exceeded). |
+
+The diagnostic payload is pure JSON (`schemaVersion: '1.0.0'`) containing:
+
+- **Status & outcome codes**: `status` (`'SUCCESS' | 'FAILED'`), `code` (`'SUCCESS'`, `'REVERT'`, `'OUT_OF_ENERGY'`, `'OUT_OF_TIME'`, `'BAD_JUMP_DESTINATION'`, `'ILLEGAL_OPERATION'`, `'STACK_TOO_SMALL'`, `'STACK_TOO_LARGE'`, `'STATIC_STATE_CHANGE'`, `'OUT_OF_MEMORY'`, `'INVALID_CODE'`, `'CREATE_COLLISION'`, `'TRANSFER_FAILED'`, `'UNKNOWN'`), and `hasInternalFailure`.
+- **Energy & metrics**: `energy` (`limit`, `used`, `remaining`, `execution`, `memory`, `precompile`, `refund`, optional step `deficit`, and receipt `billing`), plus `metrics` (`steps`, `maxDepth`, `peakMemoryBytes`, `storageReads`, `storageWrites`, `transientReads`, `transientWrites`, `internalCalls`, `contractCreations`, `selfdestructs`, `logOpcodes`, `committedLogs`, `failedInternalCalls`).
+- **Failure & revert decoding**: `failure` (transaction-level root cause with `scope`: `'transaction' | 'propagated_internal_call' | 'whole_transaction_abort'`) and `internalFailures` (including caught internal call failures with `scope: 'caught_internal_call'` even when the outer transaction succeeded). Standard `Error(string)` (`0x08c379a0`), `Panic(uint256)` (`0x4e487b71`), and custom 4-byte error selectors are decoded alongside the failing `location` (`contract`, `codeAddress`, `pc`, `opcode`, `depth`, `callIndex`).
+- **Call context**: `calls` hierarchy (`index`, `parentIndex`, `depth`, `type`, `from`, `to`, `selector`, `energyLimit`, `energyUsed`, `status`, `revertedByAncestor`, `decodedRevert`, `failingLocation`).
+
+HTTP JSON-RPC example:
+
+```sh
+curl http://127.0.0.1:9090/tre \
+  --header 'content-type: application/json' \
+  --data '{"jsonrpc":"2.0","id":1,"method":"debug_traceTransaction","params":["0x<txid>",{"tracer":"diagnostic","tracerConfig":{"includeCalls":true}}]}'
+```
+
+Programmatic script example: see [examples/diagnoseTransaction.ts](./examples/diagnoseTransaction.ts).
 
 Each trace has a default 32 MiB allocation budget, configurable at node startup with `runtime.maxTraceBytes`. Before copying data, the tracer charges conservative estimates for step objects, hex memory and stack words, storage snapshots, nested-frame bookkeeping and the encoded return value. Charges are cumulative and not refunded. Exceeding the budget aborts replay, discards its writes and returns `trace size limit exceeded` (HTTP JSON-RPC `-32000`), without a partial trace. This estimate is not an exact JavaScript heap limit and does not cover VM execution memory or transport serialization. Disabling memory/stack/storage capture or setting a positive step limit reduces trace allocations; neither `limit: 0` nor a longer timeout bypasses the budget.
 

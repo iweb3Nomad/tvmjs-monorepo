@@ -4,6 +4,12 @@ import { requestInput } from './requestInput.ts'
 import { responseSnapshot } from './response.ts'
 
 import type { NodeCore } from './core/node.ts'
+import type {
+  DiagnosticTraceOptions,
+  StructLoggerTraceOptions,
+  TransactionDiagnosticTrace,
+  TransactionTrace,
+} from './development/debug.ts'
 import type { HandlerParams } from './dialect/registry.ts'
 import type { TronNode } from './node.ts'
 import type { ProviderRequest, ProviderResult } from './rpc.ts'
@@ -63,6 +69,17 @@ export class TronProvider {
     return nodes.get(this)!
   }
 
+  request(request: {
+    method: 'debug_traceTransaction'
+    params: readonly [txid: string, options?: StructLoggerTraceOptions]
+  }): Promise<TransactionTrace>
+  request(request: {
+    method: 'debug_traceTransaction'
+    params: readonly [txid: string, options: DiagnosticTraceOptions]
+  }): Promise<TransactionDiagnosticTrace>
+  request<M extends string, D extends string = string>(
+    request: ProviderRequest<M, D>,
+  ): Promise<ProviderResult<M, D>>
   async request<M extends string, D extends string = string>(
     request: ProviderRequest<M, D>,
   ): Promise<ProviderResult<M, D>> {

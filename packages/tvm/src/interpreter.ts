@@ -416,6 +416,9 @@ export class Interpreter {
         // or if the vm is running in debug mode (to display opcode debug logs)
         await this._runStepHook(gas, this.getGasLeft(), memorySizeCache)
       }
+      if (this._tvm.events.listenerCount('stepSummary') > 0) {
+        await this._runStepSummaryHook(gas, this.getGasLeft(), memorySizeCache)
+      }
 
       if (
         (this.common.isActivatedEIP(6800) || this.common.isActivatedEIP(7864)) &&
@@ -604,6 +607,86 @@ export class Interpreter {
      * @property {Array} storage an array of tuples, where each tuple contains a storage key and value
      */
     await this._tvm['_emit']('step', eventObj)
+  }
+
+  /**
+   * Emit a lightweight step summary without cloning the operand stack or memory.
+   */
+  async _runStepSummaryHook(
+    dynamicFee: bigint,
+    gasLeft: bigint,
+    memorySize: bigint,
+  ): Promise<void> {
+    const opcodeInfo = this.lookupOpInfo(this._runState.opCode).opcodeInfo
+    const stack = this._runState.stack
+    const code = opcodeInfo.code
+    let jumpTarget: bigint | undefined
+    let memOffset: bigint | undefined
+    let memLength: bigint | undefined
+
+    switch (code) {
+      case 0x57: // JUMPI: [dest, cond]
+        jumpTarget = stack.peekAt(0)
+        break
+      case 0xfd: // REVERT: [offset, length]
+        memOffset = stack.peekAt(0)
+        memLength = stack.peekAt(1)
+        break
+      case 0x3e: // RETURNDATACOPY: [destOffset, offset, length]
+      case 0x37: // CALLDATACOPY
+      case 0x39: // CODECOPY
+      case 0x5e: // MCOPY
+        memOffset = stack.peekAt(0)
+        memLength = stack.peekAt(2)
+        break
+      case 0x3c: // EXTCODECOPY: [addr, destOffset, offset, length]
+        memOffset = stack.peekAt(1)
+        memLength = stack.peekAt(3)
+        break
+      case 0x52: // MSTORE: [offset, value]
+        memOffset = stack.peekAt(0)
+        memLength = 32n
+        break
+      case 0x53: // MSTORE8: [offset, value]
+        memOffset = stack.peekAt(0)
+        memLength = 1n
+        break
+      case 0xf1: // CALL: [gas, addr, val, inOff, inLen, outOff, outLen]
+      case 0xf2: // CALLCODE
+        memOffset = stack.peekAt(5)
+        memLength = stack.peekAt(6)
+        break
+      case 0xf4: // DELEGATECALL: [gas, addr, inOff, inLen, outOff, outLen]
+      case 0xfa: // STATICCALL
+        memOffset = stack.peekAt(4)
+        memLength = stack.peekAt(5)
+        break
+      case 0xd0: // CALLTOKEN: [gas, addr, val, tokenId, inOff, inLen, outOff, outLen]
+        memOffset = stack.peekAt(6)
+        memLength = stack.peekAt(7)
+        break
+    }
+
+    await this._tvm['_emit']('stepSummary', {
+      pc: this._runState.programCounter,
+      gasLeft,
+      gasRefund: this._runState.gasRefund,
+      opcode: {
+        name: opcodeInfo.fullName,
+        fee: opcodeInfo.fee,
+        dynamicFee,
+        isAsync: opcodeInfo.isAsync,
+        code,
+      },
+      depth: this._env.depth,
+      address: this._env.address,
+      codeAddress: this._env.codeAddress,
+      memoryWordCount: memorySize,
+      stackLength: stack.length,
+      ...(jumpTarget === undefined ? {} : { jumpTarget }),
+      ...(memOffset === undefined ? {} : { memOffset }),
+      ...(memLength === undefined ? {} : { memLength }),
+    })
   }
 
   // Returns all valid jump and jumpsub destinations.

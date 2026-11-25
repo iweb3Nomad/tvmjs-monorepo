@@ -6,6 +6,7 @@ import { decodeAddress, scalarText } from '../dialect/tre/decode.ts'
 import { toTronHex } from '../dialect/tron/address.ts'
 import { parseBytes, parseInteger } from '../input.ts'
 import { InvalidParamsError } from '../provider.ts'
+import { DiagnosticTracer } from './diagnosticTracer.ts'
 import { TraceBudget } from './traceBudget.ts'
 import { parseTraceTimeout } from './traceTimeout.ts'
 
@@ -14,6 +15,11 @@ import type { Address } from '@tvmjs/util'
 import type { VM } from '@tvmjs/vm'
 import type { TronTxRecord } from '../core/blockStore.ts'
 import type { NodeCore } from '../core/node.ts'
+import type { DiagnosticTracerConfig, TransactionDiagnosticTrace } from './diagnosticTracer.ts'
+
+export type { DiagnosticTracerConfig, TransactionDiagnosticTrace } from './diagnosticTracer.ts'
+
+export type TraceTracerName = 'structLogger' | 'diagnostic'
 
 export interface TraceOptions {
   disableStorage?: boolean
@@ -23,9 +29,53 @@ export interface TraceOptions {
   limit?: number
   /** Positive duration in ms or a string with ms/s/m/h units, at most 24h. */
   timeout?: number | string
+  /** Built-in tracer mode. Omitted or 'structLogger' returns full opcode structLogs. */
+  tracer?: TraceTracerName
+  /** Configuration options for the selected tracer (supported with tracer: 'diagnostic'). */
+  tracerConfig?: DiagnosticTracerConfig
 }
 
+export type StructLoggerTraceOptions = TraceOptions & { tracer?: 'structLogger' }
+export type DiagnosticTraceOptions = TraceOptions & { tracer: 'diagnostic' }
+
 type ParsedTraceOptions = Omit<TraceOptions, 'timeout'> & { timeout: number }
+
+function parseDiagnosticTracerConfig(value: unknown): DiagnosticTracerConfig {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    throw new InvalidParamsError('tracerConfig must be an object')
+  }
+  const input = value as Record<string, unknown>
+  const config: DiagnosticTracerConfig = {}
+  if (input.includeCalls !== undefined) {
+    if (typeof input.includeCalls !== 'boolean') {
+      throw new InvalidParamsError('tracerConfig.includeCalls must be a boolean')
+    }
+    config.includeCalls = input.includeCalls
+  }
+  if (input.maxCallFrames !== undefined) {
+    if (
+      typeof input.maxCallFrames !== 'number' ||
+      !Number.isSafeInteger(input.maxCallFrames) ||
+      input.maxCallFrames <= 0
+    ) {
+      throw new InvalidParamsError('tracerConfig.maxCallFrames must be a positive safe integer')
+    }
+    config.maxCallFrames = input.maxCallFrames
+  }
+  if (input.maxReturnDataBytes !== undefined) {
+    if (
+      typeof input.maxReturnDataBytes !== 'number' ||
+      !Number.isSafeInteger(input.maxReturnDataBytes) ||
+      input.maxReturnDataBytes < 0
+    ) {
+      throw new InvalidParamsError(
+        'tracerConfig.maxReturnDataBytes must be a non-negative safe integer',
+      )
+    }
+    config.maxReturnDataBytes = input.maxReturnDataBytes
+  }
+  return config
+}
 
 /** Validate runtime options for both the RPC boundary and the direct API. */
 export function parseTraceOptions(value: unknown): ParsedTraceOptions {
@@ -49,6 +99,18 @@ export function parseTraceOptions(value: unknown): ParsedTraceOptions {
     }
     options.limit = input.limit
   }
+  if (input.tracer !== undefined) {
+    if (input.tracer !== 'structLogger' && input.tracer !== 'diagnostic') {
+      throw new InvalidParamsError('tracer must be "structLogger" or "diagnostic"')
+    }
+    options.tracer = input.tracer
+  }
+  if (input.tracerConfig !== undefined) {
+    if (input.tracer !== 'diagnostic') {
+      throw new InvalidParamsError('tracerConfig is only supported when tracer is "diagnostic"')
+    }
+    options.tracerConfig = parseDiagnosticTracerConfig(input.tracerConfig)
+  }
   return { ...options, timeout: parseTraceTimeout(input.timeout) }
 }
 
@@ -66,8 +128,16 @@ export interface StorageRange {
 
 /** Transaction replay and current-state storage inspection. */
 export interface DebugApi {
-  /** Trace a 32-byte transaction ID, with or without a 0x prefix. */
-  traceTransaction(txid: string, options?: TraceOptions): Promise<TransactionTrace>
+  /** Trace a 32-byte transaction ID, returning structLogs or a diagnostic summary when tracer is 'diagnostic'. */
+  traceTransaction(txid: string, options?: StructLoggerTraceOptions): Promise<TransactionTrace>
+  traceTransaction(
+    txid: string,
+    options: DiagnosticTraceOptions,
+  ): Promise<TransactionDiagnosticTrace>
+  traceTransaction(
+    txid: string,
+    options?: TraceOptions,
+  ): Promise<TransactionTrace | TransactionDiagnosticTrace>
   storageRangeAt(
     block: string | number | bigint | null,
     txIndex: number,
@@ -366,22 +436,67 @@ async function traceTransaction(
   }
 }
 
+async function traceDiagnostic(
+  vmCopy: VM,
+  record: TronTxRecord,
+  maxTraceBytes: number,
+  options: ParsedTraceOptions,
+): Promise<TransactionDiagnosticTrace> {
+  const execution = record.execution!
+  await vmCopy.stateManager.setStateRoot(execution.stateRoot)
+  const tracer = new DiagnosticTracer(
+    vmCopy,
+    maxTraceBytes,
+    Date.now() + options.timeout,
+    options.tracerConfig,
+  )
+  await vmCopy.stateManager.checkpoint()
+  tracer.attach()
+  try {
+    const { execResult } = await executeTransaction(vmCopy, execution)
+    return tracer.finalize(record, execResult)
+  } finally {
+    tracer.detach()
+    await vmCopy.stateManager.revert()
+  }
+}
+
 export function createDebugApi(node: NodeCore): DebugApi {
+  function traceTransactionApi(
+    txid: string,
+    options?: StructLoggerTraceOptions,
+  ): Promise<TransactionTrace>
+  function traceTransactionApi(
+    txid: string,
+    options: DiagnosticTraceOptions,
+  ): Promise<TransactionDiagnosticTrace>
+  function traceTransactionApi(
+    txid: string,
+    options?: TraceOptions,
+  ): Promise<TransactionTrace | TransactionDiagnosticTrace>
+  async function traceTransactionApi(
+    txid: string,
+    options?: TraceOptions,
+  ): Promise<TransactionTrace | TransactionDiagnosticTrace> {
+    const parsedOptions = parseTraceOptions(options)
+    const id = transactionHash(txid).slice(2)
+    const { record, vmCopy } = await node.withWriteLock(async () => {
+      const record = node.txs.get(id)
+      if (record === undefined) throw new Error(`transaction ${id} not found`)
+      if (record.blockNumber === undefined) throw new Error('transaction has no block assigned')
+      if (record.execution === undefined)
+        throw new Error('transaction did not execute in the VM, no trace available')
+      const vmCopy = await node.vm.shallowCopy()
+      return { record, vmCopy }
+    })
+    if (parsedOptions.tracer === 'diagnostic') {
+      return traceDiagnostic(vmCopy, record, node.runtime.maxTraceBytes, parsedOptions)
+    }
+    return traceTransaction(vmCopy, record, node.runtime.maxTraceBytes, parsedOptions)
+  }
+
   return {
-    traceTransaction: async (txid, options) => {
-      const parsedOptions = parseTraceOptions(options)
-      const id = transactionHash(txid).slice(2)
-      const { record, vmCopy } = await node.withWriteLock(async () => {
-        const record = node.txs.get(id)
-        if (record === undefined) throw new Error(`transaction ${id} not found`)
-        if (record.blockNumber === undefined) throw new Error('transaction has no block assigned')
-        if (record.execution === undefined)
-          throw new Error('transaction did not execute in the VM, no trace available')
-        const vmCopy = await node.vm.shallowCopy()
-        return { record, vmCopy }
-      })
-      return traceTransaction(vmCopy, record, node.runtime.maxTraceBytes, parsedOptions)
-    },
+    traceTransaction: traceTransactionApi,
     storageRangeAt: (ref, txIndex, account, startKey, limit) =>
       node.withWriteLock(async () => {
         parseInteger(txIndex, 'txIndex', { max: 0n })

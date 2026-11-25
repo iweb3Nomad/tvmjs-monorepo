@@ -23,7 +23,28 @@ export type { Logger } from './logging.ts'
 export { TronNode } from './node.ts'
 export type { NodeBlock, NodeTransaction } from './block.ts'
 export type { AdminApi, ClientIdentity, TemporaryAccountsOptions } from './development/admin.ts'
-export type { DebugApi, StorageRange, StructLog, TransactionTrace } from './development/debug.ts'
+export type {
+  DebugApi,
+  DiagnosticTraceOptions,
+  StorageRange,
+  StructLog,
+  StructLoggerTraceOptions,
+  TraceOptions,
+  TraceTracerName,
+  TransactionTrace,
+} from './development/debug.ts'
+export { DIAGNOSTIC_SCHEMA_VERSION } from './development/diagnosticErrors.ts'
+export type { DecodedRevert, DiagnosticFailureCategory } from './development/diagnosticErrors.ts'
+export type {
+  DiagnosticCallFrame,
+  DiagnosticCallType,
+  DiagnosticEnergySummary,
+  DiagnosticExecutionMetrics,
+  DiagnosticFailure,
+  DiagnosticLocation,
+  DiagnosticTracerConfig,
+  TransactionDiagnosticTrace,
+} from './development/diagnosticTracer.ts'
 export type { TreApi } from './development/tre.ts'
 export { BlockTimeChangeError } from './core/mining.ts'
 export type { BlockTimeChangeErrorData } from './core/mining.ts'

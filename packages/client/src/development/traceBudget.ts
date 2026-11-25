@@ -16,6 +16,12 @@ export class TraceBudget {
     this.remaining -= bytes
   }
 
+  tryReserve(bytes: number, minHeadroom = 0): boolean {
+    if (bytes + minHeadroom > this.remaining) return false
+    this.remaining -= bytes
+    return true
+  }
+
   step(memoryBytes: number, stackWords: number, storageSlots: number): void {
     // A 32-byte word produces 64 hex characters plus string and array overhead.
     // Storage also carries keys, cached values and a per-step object copy.

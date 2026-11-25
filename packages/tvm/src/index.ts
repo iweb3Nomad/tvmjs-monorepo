@@ -22,6 +22,7 @@ import type {
   ExecResult,
   Log,
   SelfdestructMap,
+  StepSummary,
   TVMBLSInterface,
   TVMBN254Interface,
   TVMInterface,
@@ -49,6 +50,7 @@ export type {
   InterpreterStep,
   Log,
   SelfdestructMap,
+  StepSummary,
   PrecompileFunc,
   PrecompileInput,
 }

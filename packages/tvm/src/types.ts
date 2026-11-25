@@ -168,11 +168,35 @@ interface NewContractEvent {
   code: Uint8Array
 }
 
+export interface StepSummary {
+  pc: number
+  gasLeft: bigint
+  gasRefund: bigint
+  opcode: {
+    name: string
+    fee: number
+    dynamicFee?: bigint
+    isAsync: boolean
+    code: number
+  }
+  depth: number
+  address: Address
+  codeAddress: Address
+  memoryWordCount: bigint
+  stackLength: number
+  /** Destination PC when opcode is JUMPI (0x57). */
+  jumpTarget?: bigint
+  /** Memory offset/length operands for REVERT, return-data copy, or memory-write opcodes. */
+  memOffset?: bigint
+  memLength?: bigint
+}
+
 export type TVMEvent = {
   newContract: (data: NewContractEvent, resolve?: (result?: any) => void) => void
   beforeMessage: (data: Message, resolve?: (result?: any) => void) => void
   afterMessage: (data: TVMResult, resolve?: (result?: any) => void) => void
   step: (data: InterpreterStep, resolve?: (result?: any) => void) => void
+  stepSummary: (data: StepSummary, resolve?: (result?: any) => void) => void
 }
 
 export interface TVMInterface {

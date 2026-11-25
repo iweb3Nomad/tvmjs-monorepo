@@ -15,12 +15,28 @@ describe('trace options validation', () => {
         disableStack: true,
         disableStorage: true,
         timeout: '5s',
+        tracer: 'diagnostic',
+        tracerConfig: {
+          includeCalls: false,
+          maxCallFrames: 64,
+          maxReturnDataBytes: 1024,
+        },
       }),
     ).toEqual({
       limit: Number.MAX_SAFE_INTEGER,
       disableMemory: false,
       disableStack: true,
       disableStorage: true,
+      timeout: 5000,
+      tracer: 'diagnostic',
+      tracerConfig: {
+        includeCalls: false,
+        maxCallFrames: 64,
+        maxReturnDataBytes: 1024,
+      },
+    })
+    expect(parseTraceOptions({ tracer: 'structLogger' })).toEqual({
+      tracer: 'structLogger',
       timeout: 5000,
     })
   })
@@ -46,6 +62,19 @@ describe('trace options validation', () => {
     { disableStack: null },
     { disableStorage: [] },
     { timeout: 'invalid' },
+    { tracer: 'unknown' },
+    { tracer: 123 },
+    { tracer: null },
+    { tracerConfig: {} },
+    { tracer: 'structLogger', tracerConfig: {} },
+    { tracer: 'diagnostic', tracerConfig: null },
+    { tracer: 'diagnostic', tracerConfig: [] },
+    { tracer: 'diagnostic', tracerConfig: { includeCalls: 'true' } },
+    { tracer: 'diagnostic', tracerConfig: { maxCallFrames: 0 } },
+    { tracer: 'diagnostic', tracerConfig: { maxCallFrames: -1 } },
+    { tracer: 'diagnostic', tracerConfig: { maxCallFrames: 1.5 } },
+    { tracer: 'diagnostic', tracerConfig: { maxReturnDataBytes: -1 } },
+    { tracer: 'diagnostic', tracerConfig: { maxReturnDataBytes: 1.5 } },
   ])('rejects malformed runtime options %j', (options) => {
     expect(() => parseTraceOptions(options)).toThrow(InvalidParamsError)
   })
