@@ -9,6 +9,40 @@ const shapes = [
   { name: 'root branch', keys: ['0x', '0x10', '0x20'] },
 ]
 
+describe('MPT-DELETE-EMPTY-ISOLATION-001', () => {
+  it.each([false, true])(
+    'preserves nonempty keys and the saved root (empty key present: %s)',
+    async (present) => {
+      const options = { useKeyHashing: false, useNodePruning: false }
+      const trie = new MerklePatriciaTrie(options)
+      const expected = new MerklePatriciaTrie(options)
+      const emptyKey = new Uint8Array()
+      const emptyValue = Uint8Array.of(1)
+      const keys = [hexToBytes('0x12'), hexToBytes('0x1234'), new Uint8Array(80).fill(0x12)]
+      const values = keys.map((_, index) => Uint8Array.of(index + 2))
+      if (present) await trie.put(emptyKey, emptyValue)
+      for (const [index, key] of keys.entries()) {
+        await trie.put(key, values[index])
+        await expected.put(key, values[index])
+      }
+
+      const originalValues = [present ? emptyValue : null, ...values]
+      const readAll = () => Promise.all([emptyKey, ...keys].map((key) => trie.get(key)))
+      assert.deepEqual(await readAll(), originalValues)
+      const root = trie.root().slice()
+
+      await trie.del(emptyKey)
+      assert.deepEqual(await readAll(), [null, ...values])
+      assert.deepEqual(trie.root(), expected.root())
+      if (present) assert.notDeepEqual(trie.root(), root)
+      else assert.deepEqual(trie.root(), root)
+
+      trie.root(root)
+      assert.deepEqual(await readAll(), originalValues)
+    },
+  )
+})
+
 for (const useNodePruning of [false, true]) {
   for (const valueLength of [1, 64]) {
     describe(`prefix deletion (pruning=${useNodePruning}, valueLength=${valueLength})`, () => {
