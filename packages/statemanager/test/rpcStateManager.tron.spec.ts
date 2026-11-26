@@ -213,6 +213,7 @@ describe.each([TronMainnet, TronNile, TronShasta])('RPC state on $name', (chain)
 
   it('reverts accounts, code and storage together after an inner commit', async () => {
     const state = new RPCStateManager({ common: new Common({ chain }), provider, blockTag })
+    await state.putAccount(contract, new Account())
     const write = async (value: number) => {
       await state.putAccount(recipient, new Account(0n, BigInt(value)))
       await state.putCode(contract, Uint8Array.of(value))

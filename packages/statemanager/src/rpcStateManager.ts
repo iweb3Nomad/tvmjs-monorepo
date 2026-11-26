@@ -133,7 +133,7 @@ export class RPCStateManager implements StateManagerInterface {
    * @param value - The value of the `code`
    */
   async putCode(address: Address, value: Uint8Array): Promise<void> {
-    // Store contract code in the cache
+    await this.modifyAccountFields(address, { codeHash: this.keccakFunction(value) })
     this._caches.code?.put(address, value)
   }
 
