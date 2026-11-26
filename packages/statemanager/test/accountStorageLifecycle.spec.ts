@@ -1,6 +1,6 @@
 import { MerklePatriciaTrie } from '@tvmjs/mpt'
 import { Account, Address, bytesToBigInt } from '@tvmjs/util'
-import { assert, describe, it } from 'vitest'
+import { assert, describe, expect, it, vi } from 'vitest'
 
 import { CacheType, Caches, MerkleStateManager } from '../src/index.ts'
 
@@ -44,6 +44,46 @@ describe.each([undefined, CacheType.ORDERED_MAP, CacheType.LRU])(
         }
         return state.getStateRoot()
       }
+
+      it.each(['put', 'del'] as const)(
+        'rejects with the storage trie %s error and permits retry',
+        async (method) => {
+          const { state } = await setup()
+          const storage = state['_getStorageTrie'](address)
+          const error = new Error('storage write failed')
+          vi.spyOn(storage, method).mockRejectedValueOnce(error)
+          const value = method === 'put' ? Uint8Array.of(9) : new Uint8Array()
+
+          await expect(state.putStorage(address, oldSlot, value)).rejects.toBe(error)
+          assert.deepEqual(await state.getStorage(address, oldSlot), Uint8Array.of(5))
+          await state.putStorage(address, oldSlot, value)
+          assert.deepEqual(await state.getStorage(address, oldSlot), value)
+        },
+      )
+
+      it.each(['putStorage', 'clearStorage'] as const)(
+        'preserves storage when saving the account fails during %s',
+        async (method) => {
+          const { state, trie } = await setup()
+          const root = await state.getStateRoot()
+          const error = new Error('account save failed')
+          vi.spyOn(state, 'putAccount').mockRejectedValueOnce(error)
+          const value = method === 'putStorage' ? Uint8Array.of(9) : new Uint8Array()
+          const write = () =>
+            method === 'putStorage'
+              ? state.putStorage(address, oldSlot, value)
+              : state.clearStorage(address)
+
+          await expect(write()).rejects.toBe(error)
+          assert.deepEqual(await state.getStateRoot(), root)
+          state.clearCaches()
+          assert.deepEqual(await state.getStorage(address, oldSlot), Uint8Array.of(5))
+          await write()
+          await state.flush()
+          const reader = new MerkleStateManager({ trie, prefixStorageTrieKeys })
+          assert.deepEqual(await reader.getStorage(address, oldSlot), value)
+        },
+      )
 
       it.each([false, true])(
         'does not read storage from a deleted account after recreation (persisted: %s)',

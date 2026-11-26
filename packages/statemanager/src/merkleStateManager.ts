@@ -438,19 +438,20 @@ export class MerkleStateManager implements StateManagerInterface {
   protected async _modifyContractStorage(
     address: Address,
     account: Account,
-    modifyTrie: (storageTrie: MerklePatriciaTrie, done: Function) => void,
+    modifyTrie: (storageTrie: MerklePatriciaTrie) => void | Promise<void>,
   ): Promise<void> {
-    // eslint-disable-next-line no-async-promise-executor
-    return new Promise(async (resolve) => {
-      const storageTrie = this._getStorageTrie(address, account)
-
-      modifyTrie(storageTrie, async () => {
-        // update contract storageRoot
-        account.storageRoot = storageTrie.root()
-        await this.putAccount(address, account)
-        resolve()
-      })
-    })
+    const storageTrie = this._getStorageTrie(address, account)
+    const previousRoot = account.storageRoot
+    try {
+      await modifyTrie(storageTrie)
+      account.storageRoot = storageTrie.root()
+      await this.putAccount(address, account)
+    } catch (error) {
+      // Keep the cached trie aligned with the last saved account root.
+      account.storageRoot = previousRoot
+      storageTrie.root(previousRoot)
+      throw error
+    }
   }
 
   protected async _writeContractStorage(
@@ -459,7 +460,7 @@ export class MerkleStateManager implements StateManagerInterface {
     key: Uint8Array,
     value: Uint8Array,
   ) {
-    await this._modifyContractStorage(address, account, async (storageTrie, done) => {
+    await this._modifyContractStorage(address, account, async (storageTrie) => {
       if (value instanceof Uint8Array && value.length) {
         // format input
         const encodedValue = RLP.encode(value)
@@ -474,7 +475,6 @@ export class MerkleStateManager implements StateManagerInterface {
         }
         await storageTrie.del(key)
       }
-      done()
     })
   }
 
@@ -502,8 +502,8 @@ export class MerkleStateManager implements StateManagerInterface {
     }
 
     value = unpadBytes(value)
-    this._caches?.storage?.put(address, key, RLP.encode(value)) ??
-      (await this._writeContractStorage(address, account, key, value))
+    await this._writeContractStorage(address, account, key, value)
+    this._caches?.storage?.put(address, key, RLP.encode(value))
   }
 
   /**
@@ -515,11 +515,10 @@ export class MerkleStateManager implements StateManagerInterface {
     if (!account) {
       account = new Account()
     }
-    this._caches?.storage?.clearStorage(address)
-    await this._modifyContractStorage(address, account, (storageTrie, done) => {
+    await this._modifyContractStorage(address, account, (storageTrie) => {
       storageTrie.root(storageTrie.EMPTY_TRIE_ROOT)
-      done()
     })
+    this._caches?.storage?.clearStorage(address)
   }
 
   /**
