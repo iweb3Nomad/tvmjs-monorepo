@@ -114,6 +114,8 @@ export async function verifyMPTWithMerkleProof(
   `,
       ['VERIFY_PROOF'],
     )
+  if (proof.length === 0 && equalsBytes(rootHash, trie.EMPTY_TRIE_ROOT)) return null
+
   const proofTrie = new MerklePatriciaTrie({
     root: rootHash,
     useKeyHashingFunction: trie['_opts'].useKeyHashingFunction,

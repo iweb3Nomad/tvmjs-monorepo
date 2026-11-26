@@ -1,16 +1,38 @@
 import { RLP } from '@tvmjs/rlp'
 import { bytesToUtf8, equalsBytes, setLengthLeft, utf8ToBytes } from '@tvmjs/util'
-import { assert, describe, it } from 'vitest'
+import { assert, describe, expect, it } from 'vitest'
 
 import {
   MerklePatriciaTrie,
   createMPTFromProof,
   createMerkleProof,
   updateMPTFromMerkleProof,
+  verifyMPTWithMerkleProof,
   verifyMerkleProof,
 } from '../src/index.ts'
 
 describe('simple merkle proofs generation and verification', () => {
+  it('verifies an empty storage proof against the supplied empty root', async () => {
+    const trie = new MerklePatriciaTrie({ useKeyHashing: true })
+    const slot = new Uint8Array(32)
+    const emptyRoot = trie.root()
+    const proof = await createMerkleProof(trie, slot)
+    assert.deepEqual(proof, [])
+
+    await trie.put(slot, Uint8Array.of(1))
+    assert.isNull(await verifyMPTWithMerkleProof(trie, emptyRoot, slot, proof))
+  })
+
+  it('rejects an empty storage proof against a non-empty root', async () => {
+    const trie = new MerklePatriciaTrie({ useKeyHashing: true })
+    const slot = new Uint8Array(32)
+    await trie.put(slot, Uint8Array.of(1))
+
+    await expect(verifyMPTWithMerkleProof(trie, trie.root(), slot, [])).rejects.toThrow(
+      'Invalid proof nodes given',
+    )
+  })
+
   it('create a merkle proof and verify it', async () => {
     const trie = new MerklePatriciaTrie()
 
