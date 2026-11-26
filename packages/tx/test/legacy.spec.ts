@@ -270,6 +270,27 @@ describe('[Transaction]', () => {
     assert.isTrue(equalsBytes(s1, s2))
   })
 
+  it.each([8, 11])('requires canonical token integers in the %i-field format', (length) => {
+    for (const amount of [0n, 256n]) {
+      const fields = createLegacyTx({ tokenId: amount, tokenValue: amount }).raw().slice(0, length)
+      const decoded = createLegacyTxFromRLP(RLP.encode(fields))
+      assert.strictEqual(decoded.tokenId, amount)
+      assert.strictEqual(decoded.tokenValue, amount)
+      assert.deepEqual(decoded.raw().slice(0, length), fields)
+
+      for (const [index, field] of [
+        [5, 'tokenId'],
+        [6, 'tokenValue'],
+      ] as const) {
+        const padded = fields.slice()
+        padded[index] = Uint8Array.of(0, ...fields[index])
+        const error = `${field} cannot have leading zeroes`
+        assert.throws(() => createLegacyTxFromBytesArray(padded), error)
+        assert.throws(() => createLegacyTxFromRLP(RLP.encode(padded)), error)
+      }
+    }
+  })
+
   it('hash() / getHashedMessageToSign() / getMessageToSign()', () => {
     const common = new Common({ chain: TronMainnet })
 
