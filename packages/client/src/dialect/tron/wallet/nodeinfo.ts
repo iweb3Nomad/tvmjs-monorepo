@@ -1,5 +1,5 @@
-import os from 'node:os'
-import v8 from 'node:v8'
+import * as os from 'node:os'
+import * as v8 from 'node:v8'
 
 import { compactResource } from '../../../core/resourceMath.ts'
 import { WITNESS_ADDRESS } from '../../../core/witness.ts'

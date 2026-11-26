@@ -5,6 +5,7 @@ export const PUBLIC_SURFACE = [
   'CLIENT_VERSION',
   'DEFAULT_ACCOUNT_COUNT',
   'DEFAULT_BALANCE_SUN',
+  'DIAGNOSTIC_SCHEMA_VERSION',
   'InvalidParamsError',
   'MethodNotFoundError',
   'TronNode',

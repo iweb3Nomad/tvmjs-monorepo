@@ -248,6 +248,32 @@ for (const [label, names] of surfaces) {
 }
 note(`${PUBLIC_SURFACE.length} names, both builds`)
 
+note = step('require() returns node info')
+const cjs = run(
+  'node',
+  [
+    '--input-type=commonjs',
+    '-e',
+    `
+const assert = require('node:assert/strict')
+const os = require('node:os')
+const v8 = require('node:v8')
+const { TronNode, TronProvider } = require('@tvmjs/client')
+TronNode.create().then(async (node) => {
+  const provider = new TronProvider(node)
+  for (const method of ['wallet/getnodeinfo', 'walletsolidity/getnodeinfo']) {
+    const { machineInfo } = await provider.request({ method })
+    assert.equal(machineInfo.osName, os.type() + ' ' + os.release())
+    assert.equal(machineInfo.jvmTotalMemory, v8.getHeapStatistics().heap_size_limit)
+  }
+}).catch((error) => { console.error(error); process.exitCode = 1 })
+`,
+  ],
+  install,
+)
+if (cjs.code !== 0) fail('CommonJS getnodeinfo', cjs.out)
+note('wallet and walletsolidity')
+
 // ---- import, and a chain that answers over HTTP ----
 note = step('import() serves a chain over HTTP')
 writeFileSync(
