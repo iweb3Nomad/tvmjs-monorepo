@@ -67,7 +67,7 @@ java-tron's full resource system (bandwidth, staking, energy delegation, feeLimi
 
 ### Prerequisites
 
-- Node.js >= 20
+- Node.js 24.22.1 for development and testing (`nvm use` from the repository root)
 - npm >= 9
 
 ### Install
