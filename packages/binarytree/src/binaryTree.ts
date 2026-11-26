@@ -596,6 +596,7 @@ export class BinaryTree {
     for (let i = 0; i < indexes.length; i++) {
       initialNode.setValue(indexes[i], values[i])
     }
+    if (initialNode.values.every((value) => value === null)) return
     this.root(this.merkelize(initialNode))
     await this._db.put(this.root(), initialNode.serialize())
     await this.persistRoot()
