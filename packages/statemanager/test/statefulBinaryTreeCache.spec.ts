@@ -23,6 +23,42 @@ describe.each([CacheType.ORDERED_MAP, CacheType.LRU])(
       return { tree, state, caches }
     }
 
+    it('returns the current root after account, storage and code writes', async () => {
+      const { state } = await createState()
+      const direct = new StatefulBinaryTreeStateManager({})
+      for (const sm of [state, direct]) await sm.putAccount(address, new Account(0n, 100n))
+      const accountRoot = await direct.getStateRoot()
+      const roots = await Promise.all([state.getStateRoot(), state.getStateRoot()])
+      for (const root of roots) assert.deepEqual(root, accountRoot)
+
+      for (const sm of [state, direct]) await sm.putStorage(address, slot, value)
+      assert.deepEqual(await state.getStateRoot(), await direct.getStateRoot())
+
+      for (const sm of [state, direct]) await sm.putCode(address, Uint8Array.of(0x60, 0x01, 0))
+      assert.deepEqual(await state.getStateRoot(), await direct.getStateRoot())
+    })
+
+    it('keeps a checkpoint reversible after reading its current root', async () => {
+      const { state } = await createState()
+      const direct = new StatefulBinaryTreeStateManager({})
+      for (const sm of [state, direct]) await sm.putAccount(address, new Account(0n, 100n))
+      const originalRoot = await direct.getStateRoot()
+      await state.checkpoint()
+      for (const sm of [state, direct]) await sm.putStorage(address, slot, value)
+      assert.deepEqual(await state.getStateRoot(), await direct.getStateRoot())
+      await state.revert()
+      assert.deepEqual(await state.getStateRoot(), originalRoot)
+    })
+
+    it('preserves the root after reading a missing storage slot', async () => {
+      const { state } = await createState()
+      await state.putAccount(address, new Account(0n, 100n))
+      await state.flush()
+      const root = await state.getStateRoot()
+      assert.strictEqual(bytesToBigInt(await state.getStorage(address, slot)), 0n)
+      assert.deepEqual(await state.getStateRoot(), root)
+    })
+
     it.each([false, true])('persists a committed account (existing: %s)', async (existing) => {
       const { tree, state } = await createState()
       if (existing) {

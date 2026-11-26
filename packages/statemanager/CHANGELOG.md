@@ -28,6 +28,7 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/)
 
 ### Fixes
 
+- Flush pending account, code and storage writes before returning the binary tree state root. Concurrent root reads wait for the flush, and open checkpoints can still be reverted.
 - Invalidate an account's cached storage trie when deleting it and keep storage trie cache keys consistent, so recreating the account cannot read or persist slots from its previous incarnation.
 - Preserve account, code and storage rollback history across cache flushes and state-root reads. Restore pending writes on nested reverts so rejected blocks cannot leave cached state from discarded execution.
 - Flush StatefulBinaryTreeStateManager account, code and storage changes directly to the binary tree so committed updates and account deletions survive cache clearing. Keep storage read-cache values RLP-encoded for subsequent reads.

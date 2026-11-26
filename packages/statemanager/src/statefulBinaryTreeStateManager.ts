@@ -12,6 +12,7 @@ import {
   BinaryTreeLeafType,
   EthereumJSErrorWithoutCode,
   KECCAK256_NULL,
+  Lock,
   MapDB,
   bigIntToBytes,
   bytesToBigInt,
@@ -59,6 +60,7 @@ const ZEROVALUE = '0x00000000000000000000000000000000000000000000000000000000000
 export class StatefulBinaryTreeStateManager implements StateManagerInterface {
   protected _debug: Debugger
   protected _caches?: Caches
+  private readonly flushLock = new Lock()
 
   preStateRoot: Uint8Array
   originalStorageCache: OriginalStorageCache
@@ -431,11 +433,10 @@ export class StatefulBinaryTreeStateManager implements StateManagerInterface {
       bytesToBigInt(key),
       this.hashFunction,
     )
-    const value = await this._tree.get(storageKey.slice(0, 31), [storageKey[31]])
-
-    this._caches?.storage?.put(address, key, RLP.encode(value[0] ?? new Uint8Array(0)))
-    const decoded = (value[0] ?? new Uint8Array(0)) as Uint8Array
-    return setLengthLeft(decoded, 32)
+    const [value] = await this._tree.get(storageKey.slice(0, 31), [storageKey[31]])
+    // A cached write of zero would create a leaf for a missing slot.
+    if (value != null) this._caches?.storage?.put(address, key, RLP.encode(value))
+    return setLengthLeft(value ?? new Uint8Array(0), 32)
   }
 
   putStorage = async (address: Address, key: Uint8Array, value: Uint8Array): Promise<void> => {
@@ -494,6 +495,16 @@ export class StatefulBinaryTreeStateManager implements StateManagerInterface {
   }
 
   flush = async (): Promise<void> => {
+    if (this._caches === undefined) return
+    await this.flushLock.acquire()
+    try {
+      await this.flushCaches()
+    } finally {
+      this.flushLock.release()
+    }
+  }
+
+  private async flushCaches(): Promise<void> {
     const codeItems = this._caches?.code?.flush() ?? []
     for (const item of codeItems) {
       const addr = createAddressFromString(`0x${item[0]}`)
@@ -729,8 +740,9 @@ export class StatefulBinaryTreeStateManager implements StateManagerInterface {
     return verifyPassed
   }
 
-  getStateRoot(): Promise<Uint8Array> {
-    return Promise.resolve(this._tree.root())
+  async getStateRoot(): Promise<Uint8Array> {
+    await this.flush()
+    return this._tree.root()
   }
 
   setStateRoot(stateRoot: Uint8Array, clearCache?: boolean): Promise<void> {
