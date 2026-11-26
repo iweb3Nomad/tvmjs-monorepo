@@ -9,6 +9,7 @@ import {
   cliqueSigner,
   cliqueVerifySignature,
   createBlockHeader,
+  createSealedCliqueBlock,
   createSealedCliqueBlockHeader,
 } from '../src/index.ts'
 
@@ -17,6 +18,31 @@ import { cliqueCommon } from './helpers.ts'
 
 describe('[Header]: Clique PoA Functionality', () => {
   const common = cliqueCommon()
+
+  describe.each([
+    { mode: 'default', options: {}, frozen: true },
+    { mode: 'enabled', options: { freeze: true }, frozen: true },
+    { mode: 'disabled', options: { freeze: false }, frozen: false },
+  ])('sealing with freezing $mode', ({ options, frozen }) => {
+    it('seals the header and applies its freeze option', () => {
+      const header = createSealedCliqueBlockHeader({ number: 1 }, SIGNER_A.privateKey, {
+        common,
+        ...options,
+      })
+      assert.isTrue(cliqueSigner(header).equals(SIGNER_A.address))
+      assert.strictEqual(Object.isFrozen(header), frozen)
+    })
+
+    it('seals the block and applies its freeze option to both block and header', () => {
+      const block = createSealedCliqueBlock({ header: { number: 1 } }, SIGNER_A.privateKey, {
+        common,
+        ...options,
+      })
+      assert.isTrue(cliqueSigner(block.header).equals(SIGNER_A.address))
+      assert.strictEqual(Object.isFrozen(block.header), frozen)
+      assert.strictEqual(Object.isFrozen(block), frozen)
+    })
+  })
 
   it('Header Data', () => {
     let header = createBlockHeader({ number: 1 })

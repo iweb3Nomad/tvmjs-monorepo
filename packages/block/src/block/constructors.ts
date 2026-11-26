@@ -400,19 +400,20 @@ export function createSealedCliqueBlock(
 ): Block {
   const sealedCliqueBlock = createBlock(blockData, {
     ...opts,
-    ...{ freeze: false, skipConsensusFormatValidation: true },
+    freeze: false,
+    skipConsensusFormatValidation: true,
   })
   ;(sealedCliqueBlock.header.extraData as any) = generateCliqueBlockExtraData(
     sealedCliqueBlock.header,
     cliqueSigner,
   )
-  if (opts?.freeze === true) {
-    // We have to freeze here since we can't freeze the block when constructing it since we are overwriting `extraData`
-    Object.freeze(sealedCliqueBlock)
-  }
   if (opts?.skipConsensusFormatValidation === false) {
     // We need to validate the consensus format here since we skipped it when constructing the block
     sealedCliqueBlock.header['_consensusFormatValidation']()
+  }
+  if (opts.freeze ?? true) {
+    Object.freeze(sealedCliqueBlock.header)
+    Object.freeze(sealedCliqueBlock)
   }
   return sealedCliqueBlock
 }
