@@ -24,7 +24,8 @@ export class OriginalStorageCache {
   async get(address: Address, key: Uint8Array): Promise<Uint8Array> {
     // Using deprecated bytesToUnprefixedHex for performance: used as Map keys for cache lookups.
     const addressHex = bytesToUnprefixedHex(address.bytes)
-    const map = this.map.get(addressHex)
+    const snapshot = this.map
+    const map = snapshot.get(addressHex)
     if (map !== undefined) {
       const keyHex = bytesToUnprefixedHex(key)
       const value = map.get(keyHex)
@@ -33,7 +34,7 @@ export class OriginalStorageCache {
       }
     }
     const value = await this.getStorage(address, key)
-    this.put(address, key, value)
+    if (snapshot === this.map) this.put(address, key, value)
     return value
   }
 

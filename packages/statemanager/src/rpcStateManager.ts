@@ -32,6 +32,7 @@ export class RPCStateManager implements StateManagerInterface {
   protected _provider: string
   protected _caches: Caches
   protected _blockTag: string
+  private _cacheGeneration = 0
   originalStorageCache: OriginalStorageCache
   protected _debug: Debugger
   protected DEBUG: boolean
@@ -97,6 +98,8 @@ export class RPCStateManager implements StateManagerInterface {
    * initially be retrieved from the provider
    */
   clearCaches(): void {
+    // A reset invalidates pending provider reads even when the block tag is reused.
+    this._cacheGeneration++
     this._caches.clear()
     this.originalStorageCache.clear()
     this._tokenIdStack = [new Set()]
@@ -112,12 +115,13 @@ export class RPCStateManager implements StateManagerInterface {
   async getCode(address: Address): Promise<Uint8Array> {
     const cached = this._caches.code?.get(address)
     if (cached !== undefined) return cached.code ?? new Uint8Array()
+    const generation = this._cacheGeneration
     const code = await fetchFromProvider(this._provider, {
       method: 'eth_getCode',
       params: [address.toString(), this._blockTag],
     })
     const codeBytes = toBytes(code)
-    this._caches.code?.put(address, codeBytes)
+    if (generation === this._cacheGeneration) this._caches.code?.put(address, codeBytes)
     return codeBytes
   }
 
@@ -161,13 +165,14 @@ export class RPCStateManager implements StateManagerInterface {
     }
 
     // Retrieve storage slot from provider if not found in cache
+    const generation = this._cacheGeneration
     const storage = await fetchFromProvider(this._provider, {
       method: 'eth_getStorageAt',
       params: [address.toString(), bytesToHex(key), this._blockTag],
     })
     value = toBytes(storage)
 
-    await this.putStorage(address, key, value)
+    if (generation === this._cacheGeneration) await this.putStorage(address, key, value)
     return value
   }
 
@@ -221,6 +226,7 @@ export class RPCStateManager implements StateManagerInterface {
       return elem.accountRLP !== undefined ? createAccountFromRLP(elem.accountRLP) : undefined
     }
 
+    const generation = this._cacheGeneration
     const accountFromProvider = await this.getAccountFromProvider(address)
     const account =
       equalsBytes(accountFromProvider.codeHash, new Uint8Array(32)) ||
@@ -228,7 +234,7 @@ export class RPCStateManager implements StateManagerInterface {
         ? undefined
         : createAccountFromRLP(accountFromProvider.serialize())
 
-    this._caches.account?.put(address, account)
+    if (generation === this._cacheGeneration) this._caches.account?.put(address, account)
 
     return account
   }
