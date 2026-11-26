@@ -1,3 +1,4 @@
+import { secp256k1 } from '@noble/curves/secp256k1.js'
 import { assert, describe, it } from 'vitest'
 
 import {
@@ -7,7 +8,9 @@ import {
   hashPersonalMessage,
   hexToBytes,
   isValidSignature,
+  privateToAddress,
   privateToPublic,
+  publicToAddress,
   toCompactSig,
   toRPCSig,
   utf8ToBytes,
@@ -247,6 +250,32 @@ describe('message sig', () => {
       r,
       s,
     })
+  })
+
+  it.each([
+    { v: 37n, hashByte: 1 },
+    { v: 38n, hashByte: 3 },
+  ])('preserves the signer when converting EIP-155 v=$v to EIP-2098', ({ v, hashByte }) => {
+    const privateKey = new Uint8Array(32).fill(1)
+    const hash = new Uint8Array(32).fill(hashByte)
+    const signature = secp256k1.sign(hash, privateKey, { prehash: false, format: 'recovered' })
+    const r = signature.subarray(1, 33)
+    const s = signature.subarray(33)
+    const compact = toCompactSig(v, r, s, 1n)
+    const restored = fromRPCSig(compact)
+    assert.strictEqual(restored.v, 27n + BigInt(signature[0]))
+    assert.deepEqual(
+      publicToAddress(ecrecover(hash, restored.v, restored.r, restored.s)),
+      privateToAddress(privateKey),
+    )
+  })
+
+  it('stores compact parity in the high bit of the padded s field', () => {
+    const shortS = Uint8Array.of(1)
+    const restored = fromRPCSig(toCompactSig(38n, r, shortS, 1n))
+    assert.strictEqual(restored.v, 28n)
+    assert.deepEqual(restored.s, hexToBytes(`0x${'00'.repeat(31)}01`))
+    assert.deepEqual(shortS, Uint8Array.of(1))
   })
 
   it('should return hex strings that the RPC can use (chainId=150)', () => {
