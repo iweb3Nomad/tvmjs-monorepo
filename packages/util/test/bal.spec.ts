@@ -71,6 +71,37 @@ describe('Basic initialization', () => {
   })
 })
 
+describe('Net-zero storage writes', () => {
+  const address = '0x0000000000000000000000000000000000000001'
+  const slot = hexToBytes('0x05')
+  const zero = new Uint8Array()
+  const one = hexToBytes('0x01')
+  const two = hexToBytes('0x02')
+
+  it('preserves earlier transactions when the latest transaction restores its original value', () => {
+    const bal = createBlockLevelAccessList()
+    bal.addStorageWrite(address, slot, one, 1, zero)
+    bal.addStorageWrite(address, slot, two, 2, one)
+    const previousWrites = bal.serialize()
+
+    bal.addStorageWrite(address, slot, zero, 3, two)
+    bal.addStorageWrite(address, slot, one, 3, two)
+    bal.addStorageWrite(address, slot, two, 3, two)
+
+    assert.deepEqual(bal.serialize(), previousWrites)
+  })
+
+  it('records only a read when the sole writer restores the original value', () => {
+    const bal = createBlockLevelAccessList()
+    bal.addStorageWrite(address, slot, one, 1, zero)
+    bal.addStorageWrite(address, slot, zero, 1, zero)
+
+    const [account] = bal.toJSON()
+    assert.deepEqual(account.storageChanges, [])
+    assert.deepEqual(account.storageReads, ['0x05'])
+  })
+})
+
 describe('Checkpoints', () => {
   it('restores internal net-zero tracking on an exact revert', () => {
     const bal = new BlockLevelAccessList()
