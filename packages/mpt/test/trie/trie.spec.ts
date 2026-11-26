@@ -6,6 +6,7 @@ import {
   KECCAK256_RLP,
   MapDB,
   type PrefixedHexString,
+  ValueEncoding,
   bigIntToBytes,
   bytesToBigInt,
   bytesToHex,
@@ -145,6 +146,30 @@ for (const { constructor, defaults, title } of [
       })
       assert.strictEqual(await empty['_db'].get(ROOT_DB_KEY), undefined)
     })
+
+    it.each([ValueEncoding.String, ValueEncoding.Bytes])(
+      'restores the latest root when reusing options with %s encoding',
+      async (valueEncoding) => {
+        const db = new MapDB<string, string | Uint8Array>()
+        const options = { ...defaults, db, useRootPersistence: true, valueEncoding }
+        const independentOptions = { ...options }
+        const key = utf8ToBytes('key')
+        const updated = utf8ToBytes('updated')
+
+        const initial = await createMPT(independentOptions)
+        await initial.put(key, utf8ToBytes('initial'))
+        const writer = await createMPT(options)
+        await writer.put(key, updated)
+
+        const reopened = await createMPT(options)
+        assert.deepEqual(reopened.root(), writer.root())
+        assert.deepEqual(await reopened.get(key), updated)
+        const independent = await createMPT(independentOptions)
+        assert.deepEqual(independent.root(), writer.root())
+        assert.deepEqual(await independent.get(key), updated)
+        assert.notProperty(options, 'root')
+      },
+    )
 
     it('put fails if the key is the ROOT_DB_KEY', async () => {
       const trie = new constructor({ ...defaults, db: new MapDB(), useRootPersistence: true })

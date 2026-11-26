@@ -26,23 +26,20 @@ export async function createMPT(opts?: MPTOpts) {
     key = concatBytes(opts.keyPrefix, key)
   }
 
-  if (opts?.db !== undefined && opts?.useRootPersistence === true) {
-    if (opts?.root === undefined) {
+  let root = opts?.root
+  if (opts?.db !== undefined && opts.useRootPersistence === true) {
+    if (root === undefined) {
       // Using deprecated bytesToUnprefixedHex for performance: used as database keys (string encoding).
-      const root = await opts?.db.get(bytesToUnprefixedHex(key), {
+      const storedRoot = await opts.db.get(bytesToUnprefixedHex(key), {
         keyEncoding: KeyEncoding.String,
         valueEncoding: encoding,
       })
-      if (typeof root === 'string') {
-        opts.root = unprefixedHexToBytes(root)
-      } else {
-        opts.root = root
-      }
+      root = typeof storedRoot === 'string' ? unprefixedHexToBytes(storedRoot) : storedRoot
     } else {
       // Using deprecated bytesToUnprefixedHex for performance: used as database keys/values (string encoding).
-      await opts?.db.put(
+      await opts.db.put(
         bytesToUnprefixedHex(key),
-        encoding === ValueEncoding.Bytes ? opts.root : bytesToUnprefixedHex(opts.root),
+        encoding === ValueEncoding.Bytes ? root : bytesToUnprefixedHex(root),
         {
           keyEncoding: KeyEncoding.String,
           valueEncoding: encoding,
@@ -51,7 +48,7 @@ export async function createMPT(opts?: MPTOpts) {
     }
   }
 
-  return new MerklePatriciaTrie(opts)
+  return new MerklePatriciaTrie({ ...opts, root })
 }
 
 /**

@@ -10,6 +10,7 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/)
 
 ### Release 1.0.3 preparation
 
+- Keep the caller's `createMPT()` options unchanged when restoring a persisted root so reopening with the same options loads the latest root.
 - Return `null` from `verifyMPTWithMerkleProof()` for an empty proof against the trusted empty trie root.
 - Treat zero-valued genesis storage slots as absent when deriving the state root, matching VM initialization. Existing custom chains whose final genesis allocations include explicit zeros may see a genesis hash mismatch when reopening their database with the same allocations.
 - Preserve branch values and prefixed database keys when deleting nodes; authenticate range-proof boundaries without accepting a different trie root.
