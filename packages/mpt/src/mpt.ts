@@ -1548,7 +1548,7 @@ export class MerklePatriciaTrie {
         if (limit === undefined || valueCount < limit) {
           values[bytesToHex(keyBytes)] = bytesToHex(node._value)
           valueCount++
-        } else if (valueCount === limit) {
+        } else if (valueCount === limit && nextKey === null) {
           nextKey = bytesToHex(keyBytes)
         }
       }

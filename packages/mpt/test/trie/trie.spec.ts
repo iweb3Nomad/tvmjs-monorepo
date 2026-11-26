@@ -315,6 +315,12 @@ describe('getValueMap', async () => {
       nextKey: string | null
     }[] = [
       {
+        startKey: BIGINT_2,
+        limit: 0,
+        reportedValues: 0,
+        nextKey: '0x02',
+      },
+      {
         startKey: BIGINT_0,
         limit: 3,
         reportedValues: 3,
@@ -345,6 +351,26 @@ describe('getValueMap', async () => {
       assert.strictEqual(Object.entries(result.values).length, test.reportedValues)
       assert.strictEqual(result.nextKey, test.nextKey)
     }
+  })
+
+  it('resumes each page at the first unreturned key', async () => {
+    const pagedTrie = await createMPT({})
+    for (const key of [1, 2, 3, 4, 5]) {
+      await pagedTrie.put(Uint8Array.of(key), new Uint8Array(32).fill(key))
+    }
+
+    const first = await pagedTrie.getValueMap(0n, 2)
+    assert.strictEqual(first.nextKey, '0x03')
+    const second = await pagedTrie.getValueMap(BigInt(first.nextKey!), 2)
+    assert.strictEqual(second.nextKey, '0x05')
+    const last = await pagedTrie.getValueMap(BigInt(second.nextKey!), 2)
+    assert.isNull(last.nextKey)
+
+    const all = await pagedTrie.getValueMap()
+    assert.deepEqual(
+      [first, second, last].flatMap((page) => Object.entries(page.values)),
+      Object.entries(all.values),
+    )
   })
 
   it('random key/value test', async () => {
