@@ -294,6 +294,28 @@ export class BlockBuilder {
    */
   async build(sealOpts?: SealBlockOpts) {
     this.checkStatus()
+    const { journal } = this.vm.tvm
+    // Finalization can change balances even when no transaction opened a checkpoint.
+    // Keep earlier transaction effects in their own checkpoint for a retry.
+    await journal.checkpoint()
+    let result
+    try {
+      result = await this.finalizeBlock(sealOpts)
+    } catch (error) {
+      await journal.revert()
+      throw error
+    }
+
+    this.blockStatus = { status: BuildStatus.Build, block: result.block }
+    await journal.commit()
+    if (this.checkpointed) {
+      await journal.commit()
+      this.checkpointed = false
+    }
+    return result
+  }
+
+  private async finalizeBlock(sealOpts?: SealBlockOpts) {
     const blockOpts = this.blockOpts
     const consensusType = this.vm.common.hasConsensus() ? this.vm.common.consensusType() : undefined
 
@@ -358,12 +380,6 @@ export class BlockBuilder {
 
     if (this.blockOpts.putBlockIntoBlockchain === true) {
       await this.vm.blockchain.putBlock(block)
-    }
-
-    this.blockStatus = { status: BuildStatus.Build, block }
-    if (this.checkpointed) {
-      await this.vm.tvm.journal.commit()
-      this.checkpointed = false
     }
 
     return { block, requests }

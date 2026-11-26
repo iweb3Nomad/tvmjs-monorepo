@@ -7,8 +7,8 @@ import {
 import { createBlockchain } from '@tvmjs/blockchain'
 import { Common, TronMainnet } from '@tvmjs/common'
 import { createFeeMarket1559Tx, createLegacyTx } from '@tvmjs/tx'
-import { concatBytes, createAccount, createZeroAddress } from '@tvmjs/util'
-import { assert, describe, expect, it } from 'vitest'
+import { GWEI_TO_WEI, concatBytes, createAccount, createZeroAddress } from '@tvmjs/util'
+import { assert, describe, expect, it, vi } from 'vitest'
 
 import { buildBlock, createVM, runBlock } from '../../src/index.ts'
 
@@ -17,6 +17,79 @@ import { setBalance } from './utils.ts'
 import { SIGNER_A } from '@tvmjs/testdata'
 
 describe('BlockBuilder', () => {
+  it('leaves the caller checkpoint intact when TRON rejects withdrawals on an empty block', async () => {
+    const common = new Common({ chain: TronMainnet })
+    const vm = await createVM({ common })
+    const address = SIGNER_A.address
+    const initialRoot = await vm.stateManager.getStateRoot()
+    await vm.tvm.journal.checkpoint()
+    await vm.stateManager.putAccount(address, createAccount({ balance: 7n }))
+    const beforeBuild = await vm.stateManager.getStateRoot()
+    const builder = await buildBlock(vm, {
+      parentBlock: createBlock({}, { common }),
+      withdrawals: [{ index: 0n, validatorIndex: 1n, address, amount: 1n }],
+    })
+    await expect(builder.build()).rejects.toThrow(/4895/)
+    assert.strictEqual((await vm.stateManager.getAccount(address))?.balance, 7n)
+    assert.deepEqual(await vm.stateManager.getStateRoot(), beforeBuild)
+    assert.strictEqual(builder.getStatus().status, 'pending')
+    await builder.revert()
+    assert.deepEqual(await vm.stateManager.getStateRoot(), beforeBuild)
+    await vm.tvm.journal.revert()
+    assert.deepEqual(await vm.stateManager.getStateRoot(), initialRoot)
+  })
+
+  it.each([0, 1])(
+    'settles withdrawals once after a failed insertion with %i transactions',
+    async (count) => {
+      // Enable withdrawals for this fixture so a retried block can be accepted.
+      const isActivated = Common.prototype.isActivatedEIP
+      const spy = vi.spyOn(Common.prototype, 'isActivatedEIP').mockImplementation(function (
+        this: Common,
+        eip,
+      ) {
+        return eip === 4895 || isActivated.call(this, eip)
+      })
+      try {
+        const common = new Common({ chain: TronMainnet })
+        const vm = await createVM({ common })
+        const address = SIGNER_A.address
+        await setBalance(vm, address)
+        const builder = await buildBlock(vm, {
+          parentBlock: createBlock({ header: { gasLimit: 50000 } }, { common }),
+          withdrawals: [{ index: 0n, validatorIndex: 1n, address, amount: 1n }],
+        })
+        if (count === 1) {
+          const tx = createLegacyTx(
+            { to: createZeroAddress(), gasLimit: 21000, gasPrice: 10 },
+            { common },
+          )
+          await builder.addTransaction(tx.sign(SIGNER_A.privateKey))
+        }
+        const root = await vm.stateManager.getStateRoot()
+        const balance = (await vm.stateManager.getAccount(address))!.balance
+        const error = new Error('block insertion failed')
+        vi.spyOn(vm.blockchain, 'putBlock').mockRejectedValueOnce(error)
+        await expect(builder.build()).rejects.toBe(error)
+        assert.deepEqual(await vm.stateManager.getStateRoot(), root)
+        assert.strictEqual((await vm.stateManager.getAccount(address))?.balance, balance)
+        assert.strictEqual(builder.getStatus().status, 'pending')
+        assert.lengthOf(builder.transactionReceipts, count)
+
+        const { block } = await builder.build()
+        assert.lengthOf(block.transactions, count)
+        assert.strictEqual((await vm.stateManager.getAccount(address))?.nonce, BigInt(count))
+        assert.strictEqual(
+          (await vm.stateManager.getAccount(address))?.balance,
+          balance + GWEI_TO_WEI,
+        )
+        assert.deepEqual(block.header.stateRoot, await vm.stateManager.getStateRoot())
+      } finally {
+        spy.mockRestore()
+      }
+    },
+  )
+
   it('rejects an invalid transaction ID policy without changing the builder checkpoint', async () => {
     const common = new Common({ chain: TronMainnet })
     const parentBlock = createBlock({ header: { gasLimit: 1000000n } }, { common })
