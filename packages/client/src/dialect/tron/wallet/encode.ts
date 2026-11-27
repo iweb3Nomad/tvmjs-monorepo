@@ -3,6 +3,7 @@ import { utils } from 'tronweb'
 
 import { boolParam } from '../address.ts'
 import { packEnvelope, packTransaction } from './pack.ts'
+import { TransactionEncodingError } from './types.ts'
 
 import type { SignedTronTx } from './types.ts'
 
@@ -31,9 +32,11 @@ interface ProtoRegistry {
   }
   CreateSmartContract: {
     deserializeBinary(bytes: Uint8Array): {
-      getNewContract(): {
-        setVersion(value: number): void
-      }
+      getNewContract():
+        | {
+            setVersion(value: number): void
+          }
+        | undefined
       setNewContract(value: unknown): void
       serializeBinary(): Uint8Array
     }
@@ -184,10 +187,13 @@ function canonicalContractFields(tx: SignedTronTx, pb: TransactionPb): void {
   }
   if (contract.type === 'CreateSmartContract') {
     const smart = value.new_contract as Record<string, unknown> | undefined
-    const version = smart === undefined ? undefined : int32Number(smart.version)
+    const version = int32Number(smart?.version)
     if (version === undefined) return
     const create = proto.CreateSmartContract.deserializeBinary(parameter.getValue_asU8())
     const newContract = create.getNewContract()
+    if (newContract === undefined) {
+      throw new TransactionEncodingError('CreateSmartContract is missing new_contract')
+    }
     newContract.setVersion(version)
     create.setNewContract(newContract)
     parameter.setValue(create.serializeBinary())

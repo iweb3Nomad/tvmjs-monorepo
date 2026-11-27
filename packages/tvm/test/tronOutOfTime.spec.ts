@@ -124,18 +124,21 @@ function lowV(signature: Uint8Array): Uint8Array {
 }
 
 describe('java-tron OUT_OF_TIME: whole-transaction failure', () => {
-  it('fails the entire call from a nested precompile and reverts every frame', async () => {
-    const tvm = await createTVM({ common: commonAt('4.7.1') })
-    await tvm.stateManager.putCode(OUTER, OUTER_CODE)
-    await tvm.stateManager.putCode(FORWARDER, forwarderTo(0x0a))
-    const data = await multiSignInput(tvm, (sign) => [sign(1), lowV(sign(1))])
+  it.each([false, true])(
+    'fails the entire call from a nested precompile and reverts every frame (profiler=%s)',
+    async (enabled) => {
+      const tvm = await createTVM({ common: commonAt('4.7.1'), profiler: { enabled } })
+      await tvm.stateManager.putCode(OUTER, OUTER_CODE)
+      await tvm.stateManager.putCode(FORWARDER, forwarderTo(0x0a))
+      const data = await multiSignInput(tvm, (sign) => [sign(1), lowV(sign(1))])
 
-    const result = await tvm.runCall({ caller: CALLER, to: OUTER, data, gasLimit: GAS_LIMIT })
+      const result = await tvm.runCall({ caller: CALLER, to: OUTER, data, gasLimit: GAS_LIMIT })
 
-    assertWholeTransactionFailed(result, 'CPU timeout for 0x0a executing')
-    assert.deepEqual(await slot(tvm, OUTER, 0), new Uint8Array())
-    assert.deepEqual(await slot(tvm, OUTER, 1), new Uint8Array())
-  })
+      assertWholeTransactionFailed(result, 'CPU timeout for 0x0a executing')
+      assert.deepEqual(await slot(tvm, OUTER, 0), new Uint8Array())
+      assert.deepEqual(await slot(tvm, OUTER, 1), new Uint8Array())
+    },
+  )
 
   it('leaves the same call untouched before the fork', async () => {
     const tvm = await createTVM({ common: commonAt('4.7.0') })

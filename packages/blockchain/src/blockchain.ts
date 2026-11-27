@@ -508,6 +508,7 @@ export class Blockchain implements BlockchainInterface {
       const oldHeads = Object.assign({}, this._heads)
       const oldHeadHeaderHash = this._headHeaderHash
       const oldHeadBlockHash = this._headBlockHash
+      const oldDeletedBlocks = this._deletedBlocks.slice()
       let rollbackConsensus: (() => void) | undefined
       try {
         const block =
@@ -655,6 +656,7 @@ export class Blockchain implements BlockchainInterface {
         this._heads = oldHeads
         this._headHeaderHash = oldHeadHeaderHash
         this._headBlockHash = oldHeadBlockHash
+        this._deletedBlocks = oldDeletedBlocks
         throw e
       }
     }, lockContext)
@@ -1142,6 +1144,9 @@ export class Blockchain implements BlockchainInterface {
     maxBlocks?: number,
     releaseLockOnCallback?: boolean,
   ): Promise<number> {
+    const callbackStorage = releaseLockOnCallback
+      ? await getBlockchainAsyncLocalStorage()
+      : undefined
     return this.runWithLock<number>(async (): Promise<number> => {
       let headHash = this._heads[name] ?? this.genesisBlock.hash()
 
@@ -1191,7 +1196,13 @@ export class Blockchain implements BlockchainInterface {
                 this.setIteratorHead(tag, hash, currentLock),
             }
             try {
-              await onBlock(nextBlock, reorg, iteratorContext)
+              if (callbackStorage) {
+                await callbackStorage.run(undefined, () =>
+                  onBlock(nextBlock, reorg, iteratorContext),
+                )
+              } else {
+                await onBlock(nextBlock, reorg, iteratorContext)
+              }
             } finally {
               if (releaseLockOnCallback === true) {
                 await this._lock.acquire()

@@ -15,6 +15,17 @@ import { INT64_MAX } from '../../src/intBounds.ts'
 describe('P97 resource arithmetic', () => {
   const now = 3_000_000_000
 
+  it('applies the P97 switch to both fixed-window conversions without unfreeze delay', () => {
+    for (const [usage, added] of [
+      [0n, INT64_MAX],
+      [INT64_MAX, 0n],
+    ]) {
+      const state = { usage, lastMs: now }
+      assert.strictEqual(increaseResource(state, added, now, false, false, false).usage, 0)
+      assert.throws(() => increaseResource(state, added, now, false, false, true), /exceeds int64/)
+    }
+  })
+
   it('retains normal fixed-window results and decays by slots', () => {
     const state = { usage: 279, lastMs: now }
     assert.strictEqual(increaseFixedResource({ ...state, usage: 0 }, 279, now), 279)

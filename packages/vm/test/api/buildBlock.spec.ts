@@ -6,6 +6,7 @@ import {
 } from '@tvmjs/block'
 import { createBlockchain } from '@tvmjs/blockchain'
 import { Common, TronMainnet } from '@tvmjs/common'
+import { TronOutOfTimeError } from '@tvmjs/tvm'
 import { createFeeMarket1559Tx, createLegacyTx } from '@tvmjs/tx'
 import { GWEI_TO_WEI, concatBytes, createAccount, createZeroAddress } from '@tvmjs/util'
 import { assert, describe, expect, it, vi } from 'vitest'
@@ -17,6 +18,38 @@ import { setBalance } from './utils.ts'
 import { SIGNER_A } from '@tvmjs/testdata'
 
 describe('BlockBuilder', () => {
+  it('settles a timed-out deployment and consumes its transaction nonce', async () => {
+    const common = new Common({ chain: TronMainnet })
+    const vm = await createVM({ common })
+    const sender = SIGNER_A.address
+    await setBalance(vm, sender)
+    const before = (await vm.stateManager.getAccount(sender))!.balance
+    const builder = await buildBlock(vm, {
+      parentBlock: createBlock({ header: { gasLimit: 500000n } }, { common }),
+    })
+    const tx = createLegacyTx({ gasLimit: 100000n, gasPrice: 10n, data: '0x00' }, { common }).sign(
+      SIGNER_A.privateKey,
+    )
+    vm.tvm.events!.once('step', () => {
+      throw new TronOutOfTimeError('test execution timeout')
+    })
+    const afterMessage = vi.fn()
+    vm.tvm.events!.on('afterMessage', afterMessage)
+    const result = await builder.addTransaction(tx)
+    assert.strictEqual(result.execResult.exceptionError?.detail, 'test execution timeout')
+    assert.isDefined(result.createdAddress)
+    assert.isUndefined(await vm.stateManager.getAccount(result.createdAddress!))
+    assert.strictEqual(afterMessage.mock.calls.length, 1)
+    assert.deepEqual(afterMessage.mock.calls[0][0].createdAddress, result.createdAddress)
+    assert.strictEqual(result.amountSpent, tx.gasPrice * tx.gasLimit)
+    const account = await vm.stateManager.getAccount(sender)
+    assert.strictEqual(account?.balance, before - result.amountSpent)
+    assert.strictEqual(account?.nonce, 1n)
+    await expect(builder.addTransaction(tx)).rejects.toThrow(/nonce/)
+    const { block } = await builder.build()
+    assert.lengthOf(block.transactions, 1)
+  })
+
   it('leaves the caller checkpoint intact when TRON rejects withdrawals on an empty block', async () => {
     const common = new Common({ chain: TronMainnet })
     const vm = await createVM({ common })

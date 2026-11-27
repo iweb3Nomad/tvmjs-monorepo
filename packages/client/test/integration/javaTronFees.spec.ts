@@ -2,7 +2,7 @@ import { rejects } from 'node:assert/strict'
 
 import { sha256 } from '@noble/hashes/sha2.js'
 import { Account, bytesToHex, createAddressFromString, hexToBytes, utf8ToBytes } from '@tvmjs/util'
-import { utils } from 'tronweb'
+import { TronWeb, utils } from 'tronweb'
 import { assert, describe, it, vi } from 'vitest'
 
 import { Clock } from '../../src/core/clock.ts'
@@ -55,6 +55,41 @@ it('binds Java fee routing and payout results to fixed signed transaction inputs
 })
 
 describe('Java Manager multisign/memo fees and producer fee-pool settlement', () => {
+  it('reports an account creation fee as burned, with no packing fee', async () => {
+    const node = await createNode(
+      {
+        chainParameters: {
+          allowTransactionFeePool: 1,
+          createNewAccountFeeInSystemContract: 100000,
+        },
+      },
+      new Clock(),
+    )
+    const provider = new TronProvider(node)
+    const owner = (await node.admin.accounts()).privateKeys[0]
+    const ownerAddress = TronWeb.address.fromPrivateKey(owner) as string
+    await node.tre.unlockedAccounts([ownerAddress])
+    const tx = await provider.request({
+      method: 'wallet/createaccount',
+      params: {
+        visible: true,
+        owner_address: ownerAddress,
+        account_address: utils.accounts.generateAccount().address.base58,
+      },
+    })
+    if ('Error' in tx) throw new Error(String(tx.Error))
+    const core = nodeCore(node)
+    const before = core.burnedSun
+    const sent = await provider.request({ method: 'wallet/broadcasttransaction', params: tx })
+    assert.isTrue(sent.result)
+    const info = await provider.request({
+      method: 'wallet/gettransactioninfobyid',
+      params: { value: tx.txID },
+    })
+    assert.strictEqual(info.fee, core.burnedSun - before)
+    assert.strictEqual(info.fee, BigInt(node.config.chainParameters.createAccountFee) + 100000n)
+    assert.notProperty(info, 'packingFee')
+  })
   for (const [index, vector] of inputs.cases.entries()) {
     it(vector.name, async () => {
       const now = inputs.configuration.timestampMs

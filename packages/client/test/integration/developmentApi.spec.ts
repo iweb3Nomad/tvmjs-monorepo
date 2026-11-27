@@ -784,7 +784,7 @@ describe('namespaced development APIs', () => {
     }
   })
 
-  it('allows concurrent block mining while traceTransaction is executing', async () => {
+  it.each(['provider', 'HTTP'])('allows mining during a paused %s trace', async (entry) => {
     await node.tre.setAccountCode(receiver, '60005000')
     await node.tre.unlockedAccounts([owner])
     const built = await provider.request({
@@ -799,14 +799,39 @@ describe('namespaced development APIs', () => {
     const tx = built.transaction!
     await provider.request({ method: 'wallet/broadcasttransaction', params: tx })
 
-    let mineFinished = false
-    const tracePromise = node.debug.traceTransaction(tx.txID)
-    const minePromise = node.tre.mine(1).then(() => {
-      mineFinished = true
+    const vm = nodeCore(node).vm
+    const copy = vm.shallowCopy.bind(vm)
+    let release!: () => void
+    const resume = new Promise<void>((resolve) => {
+      release = resolve
     })
-
-    await Promise.all([tracePromise, minePromise])
-    assert.isTrue(mineFinished, 'mining should complete successfully')
+    let replayPaused = false
+    vi.spyOn(vm, 'shallowCopy').mockImplementationOnce(async (...args) => {
+      const replica = await copy(...args)
+      const call = replica.tvm.runCall.bind(replica.tvm)
+      vi.spyOn(replica.tvm, 'runCall').mockImplementationOnce(async (opts) => {
+        replayPaused = true
+        await resume
+        return call(opts)
+      })
+      return replica
+    })
+    const trace =
+      entry === 'HTTP'
+        ? rpc('debug_traceTransaction', [`0x${tx.txID}`])
+        : provider.request({ method: 'debug_traceTransaction', params: [tx.txID] })
+    try {
+      await vi.waitFor(() => assert.isTrue(replayPaused))
+      let mined = false
+      const mine = node.tre.mine(1).then(() => {
+        mined = true
+      })
+      await vi.waitFor(() => assert.isTrue(mined))
+      await mine
+    } finally {
+      release()
+      assert.isFalse(((await trace) as { failed: boolean }).failed)
+    }
   })
 
   it('trace execution timeout aborts VM execution even after exceeding structLogs limit', async () => {

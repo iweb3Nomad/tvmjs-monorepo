@@ -315,68 +315,70 @@ export class Interpreter {
     }
 
     // Iterate through the given ops until something breaks or we hit STOP
-    while (this._runState.programCounter < this._runState.code.length) {
-      const programCounter = this._runState.programCounter
-      let opCode: number
-      let opCodeObj: OpcodeMapEntry | undefined
-      if (this._cachedOpcodes === undefined) {
-        opCode = this._runState.code[programCounter]
-      } else {
-        opCodeObj = this._cachedOpcodes[programCounter]
-        opCode = opCodeObj.opcodeInfo.code
-      }
+    try {
+      while (this._runState.programCounter < this._runState.code.length) {
+        const programCounter = this._runState.programCounter
+        let opCode: number
+        let opCodeObj: OpcodeMapEntry | undefined
+        if (this._cachedOpcodes === undefined) {
+          opCode = this._runState.code[programCounter]
+        } else {
+          opCodeObj = this._cachedOpcodes[programCounter]
+          opCode = opCodeObj.opcodeInfo.code
+        }
 
-      // if its an invalid opcode with binary activated, then check if its because of a missing code
-      // chunk in the witness, and throw appropriate error to distinguish from an actual invalid opcode
-      if (
-        opCode === 0xfe &&
-        this.common.isActivatedEIP(7864) &&
-        // is this a code loaded from state using witnesses
-        this._runState.env.chargeCodeAccesses === true
-      ) {
-        const contract = this._runState.interpreter.getAddress()
-
+        // if its an invalid opcode with binary activated, then check if its because of a missing code
+        // chunk in the witness, and throw appropriate error to distinguish from an actual invalid opcode
         if (
-          !(await this._runState.stateManager.checkChunkWitnessPresent!(contract, programCounter))
+          opCode === 0xfe &&
+          this.common.isActivatedEIP(7864) &&
+          // is this a code loaded from state using witnesses
+          this._runState.env.chargeCodeAccesses === true
         ) {
-          throw Error(`Invalid witness with missing codeChunk for pc=${programCounter}`)
+          const contract = this._runState.interpreter.getAddress()
+
+          if (
+            !(await this._runState.stateManager.checkChunkWitnessPresent!(contract, programCounter))
+          ) {
+            throw Error(`Invalid witness with missing codeChunk for pc=${programCounter}`)
+          }
+        }
+
+        this._runState.opCode = opCode
+
+        try {
+          if (overheadTimer !== undefined) {
+            this.performanceLogger.pauseTimer()
+          }
+          await this.runStep(opCodeObj)
+          if (overheadTimer !== undefined) {
+            this.performanceLogger.unpauseTimer(overheadTimer)
+          }
+        } catch (e: any) {
+          // Revert access witness changes if we revert - per EIP-4762
+          this._runState.env.accessWitness?.revert()
+          if (overheadTimer !== undefined) {
+            this.performanceLogger.unpauseTimer(overheadTimer)
+          }
+          // re-throw on non-VM errors
+          if (!('errorType' in e && e.errorType === TVMErrorTypeString)) {
+            throw e
+          }
+          // STOP is not an exception
+          if (e.error !== TVMError.errorMessages.STOP) {
+            err =
+              e instanceof TronPrecompileDecodeError
+                ? new TVMError(TVMError.errorMessages.UNKNOWN)
+                : e
+          }
+          break
         }
       }
-
-      this._runState.opCode = opCode
-
-      try {
-        if (overheadTimer !== undefined) {
-          this.performanceLogger.pauseTimer()
-        }
-        await this.runStep(opCodeObj)
-        if (overheadTimer !== undefined) {
-          this.performanceLogger.unpauseTimer(overheadTimer)
-        }
-      } catch (e: any) {
-        // Revert access witness changes if we revert - per EIP-4762
-        this._runState.env.accessWitness?.revert()
-        if (overheadTimer !== undefined) {
-          this.performanceLogger.unpauseTimer(overheadTimer)
-        }
-        // re-throw on non-VM errors
-        if (!('errorType' in e && e.errorType === TVMErrorTypeString)) {
-          throw e
-        }
-        // STOP is not an exception
-        if (e.error !== TVMError.errorMessages.STOP) {
-          err =
-            e instanceof TronPrecompileDecodeError
-              ? new TVMError(TVMError.errorMessages.UNKNOWN)
-              : e
-        }
-        break
+    } finally {
+      if (timer !== undefined) {
+        this.performanceLogger.stopTimer(overheadTimer!, 0)
+        this.performanceLogger.unpauseTimer(timer)
       }
-    }
-
-    if (timer !== undefined) {
-      this.performanceLogger.stopTimer(overheadTimer!, 0)
-      this.performanceLogger.unpauseTimer(timer)
     }
 
     return {

@@ -120,6 +120,8 @@ export interface TVMRunCodeOpts extends TVMRunOpts {
  * Options for running a call (or create) operation with `TVM.runCall()`
  */
 export interface TVMRunCallOpts extends TVMRunOpts {
+  /** VM transaction execution retains the sender nonce and attempted deployment address on OUT_OF_TIME. */
+  isTransaction?: boolean
   /**
    * The top-level deployment's `new_contract` carries a non-empty `code_hash`
    * or `trx_hash`. From java-tron 4.8.2.2 such a deployment fails as a whole

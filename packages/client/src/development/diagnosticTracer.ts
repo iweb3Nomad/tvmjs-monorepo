@@ -807,6 +807,8 @@ export class DiagnosticTracer {
   }
 
   readonly onAfterMessage = (result: TVMResult): void => {
+    // Finalize all aborted frames together so the deepest frame remains the error location.
+    if (result.execResult.exceptionError?.error === 'CPU timeout') return
     const frame = this.activeStack.pop()
     if (frame === undefined) return
     const parent = this.activeStack[this.activeStack.length - 1]

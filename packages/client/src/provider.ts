@@ -42,9 +42,10 @@ async function dispatch(
         throw new MethodNotFoundError(`the method ${method} does not exist/is not available`)
       }
       const input = wire ? (params ?? {}) : requestInput(definition, params)
-      return core.withWriteLock(async () =>
-        responseSnapshot(await definition.handler(core, input as HandlerParams), wire),
-      )
+      const handle = async () =>
+        responseSnapshot(await definition.handler(core, input as HandlerParams), wire)
+      // Trace snapshots the VM under the node lock, then replays on its own copy.
+      return definition.name === 'debug_traceTransaction' ? handle() : core.withWriteLock(handle)
     },
     definition?.name,
   )

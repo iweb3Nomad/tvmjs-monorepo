@@ -1,15 +1,82 @@
 import { createBlock } from '@tvmjs/block'
 import { bytesToHex, equalsBytes } from '@tvmjs/util'
-import { assert, describe, expect, it } from 'vitest'
+import { assert, describe, expect, it, vi } from 'vitest'
 
 import { setBlockchainAsyncLocalStorageForTesting } from '../src/blockchain.ts'
 import { createBlockchain } from '../src/index.ts'
 
-import { createTestDB, generateBlockchain, generateConsecutiveBlock } from './util.ts'
+import { createTestDB, generateBlockchain, generateConsecutiveBlock, powCommon } from './util.ts'
 
 import type { Block } from '@tvmjs/block'
 
 describe('blockchain test', () => {
+  it('queues a released callback descendant while the iterator saves its head', async () => {
+    const { blockchain, blocks } = await generateBlockchain(3)
+    let startWrite!: () => void
+    const ready = new Promise<void>((resolve) => {
+      startWrite = resolve
+    })
+    let write: Promise<void> | undefined
+    const order: string[] = []
+    const saveHeads = blockchain['_saveHeads'].bind(blockchain)
+    vi.spyOn(blockchain as any, '_saveHeads').mockImplementationOnce(async () => {
+      startWrite()
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      await saveHeads()
+      order.push('iterator saved')
+    })
+    await blockchain.iterator(
+      'released',
+      () => {
+        write = ready.then(async () => {
+          await blockchain.setIteratorHead('other', blocks[1].hash())
+          order.push('other saved')
+        })
+      },
+      1,
+      true,
+    )
+    await write
+    assert.deepEqual(order, ['iterator saved', 'other saved'])
+  })
+
+  it('discards pending deleted-block events after a failed canonical import', async () => {
+    const common = powCommon()
+    const genesis = createBlock({}, { common })
+    const chain = await createBlockchain({
+      common,
+      genesisBlock: genesis,
+      validateBlocks: false,
+      validateConsensus: false,
+    })
+    const child = (parent: Block, difficulty: bigint) =>
+      createBlock(
+        {
+          header: {
+            parentHash: parent.hash(),
+            number: parent.header.number + 1n,
+            timestamp: parent.header.timestamp + 1n,
+            difficulty,
+          },
+        },
+        { common },
+      )
+    const first = child(genesis, 1n)
+    const second = child(first, 1n)
+    await chain.putBlocks([first, second])
+    const deleted = vi.fn()
+    chain.events.on('deletedCanonicalBlocks', deleted)
+    const replacement = child(genesis, 3n)
+    vi.spyOn(chain.dbManager, 'batch').mockRejectedValueOnce(new Error('test batch failure'))
+    await expect(chain.putBlock(replacement)).rejects.toThrow('test batch failure')
+    await chain.putBlock(second)
+    assert.strictEqual(deleted.mock.calls.length, 0)
+    await chain.putBlock(replacement)
+    assert.deepEqual(
+      deleted.mock.calls.map(([blocks]) => (blocks as Block[]).map((b) => b.hash())),
+      [[second.hash()]],
+    )
+  })
   it.each([false, true])(
     'supports context writes without ALS, released callback lock=%s',
     async (release) => {

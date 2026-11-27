@@ -8,6 +8,7 @@ import { transactionToPb } from '../../src/dialect/tron/wallet/encode.ts'
 import { TronNode } from '../../src/node.ts'
 import { TronProvider } from '../../src/provider.ts'
 import { startHttpServer } from '../../src/transport/httpServer.ts'
+import { field } from '../contractPacket.ts'
 
 import type { SignedTronTx } from '../../src/dialect/tron/wallet/types.ts'
 
@@ -70,6 +71,30 @@ function signedPacket(
 }
 
 describe('canonical transaction wire data', () => {
+  it('rejects missing protobuf messages as transaction validation errors and preserves the wire echo', async () => {
+    const provider = new TronProvider(await TronNode.create())
+    const typeUrl = new TextEncoder().encode('type.googleapis.com/protocol.CreateSmartContract')
+    const parameter = field(1, typeUrl)
+    const raw = field(11, concatBytes(Uint8Array.of(8, 30), field(2, parameter)))
+    for (const [packet, rawBytes, message] of [
+      [field(2, Uint8Array.of(1)), new Uint8Array(), 'No contract!'],
+      [field(1, raw), raw, 'CreateSmartContract is missing new_contract'],
+    ] as const) {
+      const reply = await provider.request({
+        method: 'wallet/broadcasthex',
+        params: { transaction: bytesToHex(packet) },
+      })
+      assert.deepInclude(reply, {
+        result: false,
+        code: 'CONTRACT_VALIDATE_ERROR',
+        message: 'Contract validate error : ' + message,
+        txid: utils.ethersUtils.sha256(rawBytes).slice(2),
+      })
+      const echo = JSON.parse(reply.transaction!)
+      if (rawBytes.length === 0) assert.deepEqual(echo, { signature: ['01'] })
+      else assert.strictEqual(echo.raw_data.contract[0].type, 'CreateSmartContract')
+    }
+  })
   for (const http of [false, true]) {
     it.each([false, true])(
       `normalizes envelope fields through ${http ? 'HTTP' : 'provider'} inspection and broadcast (visible: %s)`,

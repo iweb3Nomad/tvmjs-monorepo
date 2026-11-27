@@ -520,7 +520,7 @@ export class TVM implements TVMInterface {
       }
     }
 
-    let result: ExecResult
+    let result: ExecResult | undefined
     if (message.isCompiled) {
       let timer: Timer
       let callTimer: Timer | undefined
@@ -535,18 +535,21 @@ export class TVM implements TVMInterface {
         }
         timer = this.performanceLogger.startTimer(target)
       }
-      result = await this.runPrecompile(message.code as PrecompileFunc, message.data, gasLimit)
+      try {
+        result = await this.runPrecompile(message.code as PrecompileFunc, message.data, gasLimit)
+      } finally {
+        if (this._optsCached.profiler?.enabled === true) {
+          if (result === undefined) this.performanceLogger.cancelTimer()
+          else
+            this.performanceLogger.stopTimer(timer!, Number(result.executionGasUsed), 'precompiles')
+          if (callTimer !== undefined) this.performanceLogger.unpauseTimer(callTimer)
+        }
+      }
 
       if (eip7708Log !== undefined) {
         result.logs = result.logs !== undefined ? [eip7708Log, ...result.logs] : [eip7708Log]
       }
 
-      if (this._optsCached.profiler?.enabled === true) {
-        this.performanceLogger.stopTimer(timer!, Number(result.executionGasUsed), 'precompiles')
-        if (callTimer !== undefined) {
-          this.performanceLogger.unpauseTimer(callTimer)
-        }
-      }
       result.gasRefund = message.gasRefund
     } else {
       if (this.DEBUG) {
@@ -1039,22 +1042,6 @@ export class TVM implements TVMInterface {
       if (this._optsCached.profiler?.enabled === true) {
         this.performanceLogger.cancelTimer()
       }
-      // Every frame has already reverted on the way out; the transaction fails
-      // as a whole and forfeits its entire gas limit.
-      if (error instanceof TronOutOfTimeError) {
-        return {
-          execResult: {
-            returnValue:
-              error instanceof ContractHashOutOfTimeError ? error.returnValue : new Uint8Array(0),
-            executionGasUsed: opts.message?.gasLimit ?? opts.gasLimit ?? BigInt(0xffffff),
-            exceptionError: new TVMError(TVMError.errorMessages.OUT_OF_TIME, error.message),
-            logs: [],
-            selfdestruct: new Map(),
-            createdAddresses: new Set(),
-            gasRefund: BIGINT_0,
-          },
-        }
-      }
       throw error
     } finally {
       this._contractHashFields = false
@@ -1338,16 +1325,29 @@ export class TVM implements TVMInterface {
         )
       }
 
-      if (message.to) {
-        if (this.DEBUG) {
-          debug(`Message CALL execution (to: ${message.to})`)
+      const isCreate = message.to === undefined
+      const includedTransaction = isStandaloneCall && isTopLevelCall && opts.isTransaction === true
+      let outOfTime: TronOutOfTimeError | undefined
+      try {
+        if (this.DEBUG)
+          debug(
+            isCreate ? 'Message CREATE execution' : `Message CALL execution (to: ${message.to})`,
+          )
+        result = isCreate
+          ? await this._executeCreate(message)
+          : await this._executeCall(message as MessageWithTo)
+      } catch (error) {
+        if (!(error instanceof TronOutOfTimeError)) throw error
+        outOfTime = error
+        result = {
+          ...(includedTransaction && isCreate ? { createdAddress: message.to } : {}),
+          execResult: {
+            returnValue:
+              error instanceof ContractHashOutOfTimeError ? error.returnValue : new Uint8Array(),
+            executionGasUsed: message.gasLimit,
+            exceptionError: new TVMError(TVMError.errorMessages.OUT_OF_TIME, error.message),
+          },
         }
-        result = await this._executeCall(message as MessageWithTo)
-      } else {
-        if (this.DEBUG) {
-          debug(`Message CREATE execution (to: undefined)`)
-        }
-        result = await this._executeCreate(message)
       }
 
       if (this.DEBUG) {
@@ -1379,9 +1379,12 @@ export class TVM implements TVMInterface {
       // Event hooks remain inside the outer checkpoint. If one throws, every state mutation made by
       // this public call, including initialization and a successfully committed execution, reverts.
       await this._emit('afterMessage', result)
-      await commit(outerCheckpoint)
-      if (this.DEBUG) {
-        debug(`outer message checkpoint committed`)
+      if (outOfTime !== undefined && !includedTransaction) {
+        await revert(outerCheckpoint, false)
+        // A nested CALL cannot catch a transaction-wide rejection.
+        if (!isStandaloneCall) throw outOfTime
+      } else {
+        await commit(outerCheckpoint)
       }
     } catch (error) {
       let revertError = await revertForCleanup(executionCheckpoint, true)

@@ -678,6 +678,7 @@ async function _runTx(
   }
 
   const results = (await vm.tvm.runCall({
+    isTransaction: true,
     block,
     gasPrice,
     caller,

@@ -125,8 +125,15 @@ export function increaseResource(
   if (!unfreezeDelay) {
     // BandwidthProcessor/useEnergy first recover to a long, then add usage
     // through a second fixed-point conversion at the current slot.
-    const recovered = { usage: compactResource(recoverResource(state, nowMs)), lastMs: nowMs }
-    return { ...state, usage: increaseFixedResource(recovered, usage, nowMs), lastMs: nowMs }
+    const recovered = {
+      usage: compactResource(recoverResource(state, nowMs, harden)),
+      lastMs: nowMs,
+    }
+    return {
+      ...state,
+      usage: increaseFixedResource(recovered, usage, nowMs, harden),
+      lastMs: nowMs,
+    }
   }
   const oldWindow = resourceWindowSlots(state)
   const arithmetic = (value: bigint) => (harden ? value : BigInt.asIntN(64, value))

@@ -86,30 +86,32 @@ interface TransactionProto {
     contractResult: Record<string, number>
   }
   deserializeBinary(bytes: Uint8Array): {
-    getRawData(): {
-      serializeBinary(): Uint8Array
-      getRefBlockBytes_asU8(): Uint8Array
-      getRefBlockNum(): number
-      getRefBlockHash_asU8(): Uint8Array
-      getExpiration(): number
-      getData_asU8(): Uint8Array
-      getTimestamp(): number
-      getFeeLimit(): number
-      getScripts_asU8(): Uint8Array
-      getAuthsList(): AuthorityProto[]
-      clearAuthsList(): void
-      getContractList(): {
-        getType(): number
-        getPermissionId(): number
-        getProvider_asU8(): Uint8Array
-        getContractname_asU8(): Uint8Array
-        getParameter(): {
-          getTypeUrl(): string
-          getValue_asU8(): Uint8Array
-          setValue(value: Uint8Array): void
+    getRawData():
+      | {
+          serializeBinary(): Uint8Array
+          getRefBlockBytes_asU8(): Uint8Array
+          getRefBlockNum(): number
+          getRefBlockHash_asU8(): Uint8Array
+          getExpiration(): number
+          getData_asU8(): Uint8Array
+          getTimestamp(): number
+          getFeeLimit(): number
+          getScripts_asU8(): Uint8Array
+          getAuthsList(): AuthorityProto[]
+          clearAuthsList(): void
+          getContractList(): {
+            getType(): number
+            getPermissionId(): number
+            getProvider_asU8(): Uint8Array
+            getContractname_asU8(): Uint8Array
+            getParameter(): {
+              getTypeUrl(): string
+              getValue_asU8(): Uint8Array
+              setValue(value: Uint8Array): void
+            }
+          }[]
         }
-      }[]
-    }
+      | undefined
     getSignatureList_asU8(): Uint8Array[]
   }
 }
@@ -196,15 +198,18 @@ function smartContractProjection(bytes: Uint8Array): {
   bytes: Uint8Array
   name: Uint8Array
   nameIsValid: boolean
+  hasNewContract: boolean
 } {
   const parts: Uint8Array[] = []
   let name: Uint8Array = new Uint8Array()
   let nameIsValid = true
+  let hasNewContract = false
   protobufFields(bytes, (field, wire, value, raw) => {
     if (field !== 2 || wire !== 2 || !(value instanceof Uint8Array)) {
       parts.push(raw)
       return
     }
+    hasNewContract = true
     const smartParts: Uint8Array[] = []
     protobufFields(value, (child, childWire, childValue, childRaw) => {
       if (child === 7 && childWire === 2 && childValue instanceof Uint8Array) {
@@ -222,7 +227,7 @@ function smartContractProjection(bytes: Uint8Array): {
     length.push(size)
     parts.push(concatBytes(Uint8Array.of(0x12), Uint8Array.from(length), smart))
   })
-  return { bytes: concatBytes(...parts), name, nameIsValid }
+  return { bytes: concatBytes(...parts), name, nameIsValid, hasNewContract }
 }
 
 function protobufInteger(value: bigint): number | bigint {
@@ -370,6 +375,9 @@ function protobufTransactionJSON(hex: string): Record<string, unknown> {
   if (proto === undefined) return {}
   const decoded = proto.deserializeBinary(hexToBytes(`0x${hex}`))
   const rawPb = decoded.getRawData()
+  const signatures = decoded.getSignatureList_asU8().map((entry) => bytesToHex(entry).slice(2))
+  const signatureFields = signatures.length > 0 ? { signature: signatures } : {}
+  if (rawPb === undefined) return signatureFields
   const raw: Record<string, unknown> = {}
   const bytesField = (value: Uint8Array): string => bytesToHex(value).slice(2)
   const refBlockBytes = rawPb.getRefBlockBytes_asU8()
@@ -404,14 +412,15 @@ function protobufTransactionJSON(hex: string): Record<string, unknown> {
   if (scripts.length > 0) raw.scripts = bytesField(scripts)
   if (rawPb.getTimestamp() !== 0) raw.timestamp = rawPb.getTimestamp()
   if (rawPb.getFeeLimit() !== 0) raw.fee_limit = rawPb.getFeeLimit()
-  const signatures = decoded.getSignatureList_asU8().map((entry) => bytesField(entry))
   return {
     raw_data: raw,
-    ...(signatures.length > 0 ? { signature: signatures } : {}),
+    ...signatureFields,
   }
 }
 
-function decodeHexTransaction(hex: string): SignedTronTx {
+function decodeHexTransaction(
+  hex: string,
+): SignedTronTx | { txID: string; validationError: string } {
   const proto = (globalThis as unknown as { TronWebProto?: { Transaction?: TransactionProto } })
     .TronWebProto?.Transaction
   if (proto === undefined) {
@@ -419,11 +428,13 @@ function decodeHexTransaction(hex: string): SignedTronTx {
   }
   const decoded = proto.deserializeBinary(hexToBytes(`0x${hex}`))
   const rawPb = decoded.getRawData()
+  if (rawPb === undefined) return { txID: EMPTY_TX_ID, validationError: 'No contract!' }
   const rawBytes = rawPb.serializeBinary()
+  const txID = utils.ethersUtils.sha256(rawBytes).slice(2)
   const rawDataHex = bytesToHex(rawBytes).slice(2)
   const contracts = rawPb.getContractList()
   if (contracts.length === 0) {
-    throw new Error('transaction carries no contract')
+    return { txID, validationError: 'No contract!' }
   }
   const typeUrl = contracts[0].getParameter().getTypeUrl()
   const type = typeUrl.slice(typeUrl.lastIndexOf('.') + 1)
@@ -435,6 +446,9 @@ function decodeHexTransaction(hex: string): SignedTronTx {
   const valueBytes = parameter.getValue_asU8()
   const projection =
     type === 'CreateSmartContract' ? smartContractProjection(valueBytes) : undefined
+  if (projection?.hasNewContract === false) {
+    return { txID, validationError: 'CreateSmartContract is missing new_contract' }
+  }
   if (projection !== undefined) parameter.setValue(projection.bytes)
   let rawData: SignedTronTx['raw_data']
   try {
@@ -478,14 +492,15 @@ function decodeHexTransaction(hex: string): SignedTronTx {
     }
   }
   if (first.type === 'CreateSmartContract') {
-    const extras = smartContractExtras(projection?.bytes ?? valueBytes)
-    if (extras !== undefined) {
-      const value = (first.parameter as { value: Record<string, unknown> }).value
-      Object.assign(value.new_contract as Record<string, unknown>, extras)
+    const value = (first.parameter as { value: { new_contract?: Record<string, unknown> } }).value
+    const newContract = value.new_contract
+    if (newContract === undefined) {
+      return { txID, validationError: 'CreateSmartContract is missing new_contract' }
     }
+    const extras = smartContractExtras(projection?.bytes ?? valueBytes)
+    if (extras !== undefined) Object.assign(newContract, extras)
     if (projection !== undefined) {
-      const value = (first.parameter as { value: Record<string, unknown> }).value
-      ;(value.new_contract as Record<string, unknown>).name = decodeContractName(projection.name)
+      newContract.name = decodeContractName(projection.name)
     }
   }
   if (rawPb.getRefBlockNum() !== 0) rawData.ref_block_num = rawPb.getRefBlockNum()
@@ -507,7 +522,7 @@ function decodeHexTransaction(hex: string): SignedTronTx {
     })
   }
   const tx = {
-    txID: utils.ethersUtils.sha256(rawBytes).slice(2),
+    txID,
     raw_data: lowerHexFields(rawData) as SignedTronTx['raw_data'],
     raw_data_hex: rawDataHex,
     signature: decoded.getSignatureList_asU8().map((entry) => bytesToHex(entry).slice(2)),
@@ -530,19 +545,19 @@ async function broadcastHex(node: NodeCore, params: HandlerParams): Promise<unkn
   if (hex !== '' && !/^[0-9a-fA-F]+$/.test(hex)) {
     throw new HexDecodeError()
   }
-  let tx: SignedTronTx
+  let tx: ReturnType<typeof decodeHexTransaction>
   try {
-    // no bytes at all is an empty message, which parses into a contract-less
-    // transaction rather than failing
-    tx = hex === '' ? ({} as unknown as SignedTronTx) : decodeHexTransaction(hex)
+    tx = decodeHexTransaction(hex)
   } catch {
     throw new ProtobufParseError()
   }
   // Keep the decoded object itself: its weakly associated raw protobuf is the
   // signed representation used by the shared broadcast path.
-  if (tx.raw_data === undefined)
-    tx.raw_data = { contract: [] } as unknown as SignedTronTx['raw_data']
-  const outcome = (await broadcastTransaction(node, tx as unknown as HandlerParams)) as {
+  const outcome = (
+    'validationError' in tx
+      ? broadcastError('CONTRACT_VALIDATE_ERROR', tx.validationError)
+      : await broadcastTransaction(node, tx as unknown as HandlerParams)
+  ) as {
     result?: boolean
     code?: string
     message?: string
@@ -556,7 +571,7 @@ async function broadcastHex(node: NodeCore, params: HandlerParams): Promise<unkn
     // the echo carries the transaction as protobuf states it: field order by
     // number, an `Any` left packed as its own bytes, defaults omitted
     transaction: JSON.stringify(hex === '' ? {} : protobufTransactionJSON(hex)),
-    txid: tx.txID ?? EMPTY_TX_ID,
+    txid: tx.txID,
   }
 }
 
@@ -1015,7 +1030,8 @@ async function executeTransaction(
     result = {
       execResult: { executionGasUsed: 0n, returnValue: new Uint8Array() } as ExecResult,
       energyUsed: 0n,
-      energyFeeSun: outcome.feeSun,
+      energyFeeSun: 0n,
+      extraFeeSun: outcome.feeSun,
       returnValue: new Uint8Array(),
       reverted: false,
       internalTxs: [],
@@ -1044,7 +1060,7 @@ async function executeTransaction(
   if (createsAccount && !result.reverted && contract.type !== 'AccountCreateContract') {
     const feeSun = BigInt(chainParameters.createNewAccountFeeInSystemContract)
     if (await node.deductBalance(owner, feeSun)) {
-      result.extraFeeSun = feeSun
+      result.extraFeeSun = (result.extraFeeSun ?? 0n) + feeSun
     }
   }
 
