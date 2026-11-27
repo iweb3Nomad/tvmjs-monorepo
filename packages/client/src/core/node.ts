@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
+import { setImmediate as yieldToEventLoop } from 'node:timers/promises'
 
 import { createBlock, paramsBlock } from '@tvmjs/block'
 import { Common, Hardfork, TronMainnet, createCustomCommon } from '@tvmjs/common'
@@ -137,6 +138,7 @@ function buildBlock(
 }
 /** block cadence: the slot usage bookkeeping counts in, and what converts lock periods stated in blocks to time */
 const BLOCK_INTERVAL_MS = 3_000
+const WRITE_QUEUE_SLICE_MS = 4
 
 /**
  * A usage ledger read or charged at `nowMs`. The ledger is kept as a per-slot
@@ -519,6 +521,7 @@ export class NodeCore {
   totalEnergyWeightTrx: bigint
   totalTronPowerWeightTrx: bigint
   private writeQueue: Promise<unknown>
+  private lastWriteQueueYield = performance.now()
   private readonly lockHolder: AsyncLocalStorage<{ active: boolean }>
   private blockTimer: ReturnType<typeof setInterval> | undefined
   private blockTimeSeconds = 0
@@ -743,7 +746,12 @@ export class NodeCore {
    */
   withWriteLock<T>(task: () => Promise<T>): Promise<T> {
     if (this.lockHolder.getStore()?.active === true) return task()
-    const run = this.writeQueue.then(() => {
+    const run = this.writeQueue.then(async () => {
+      // A burst of requests can otherwise run entirely as promise microtasks.
+      if (performance.now() - this.lastWriteQueueYield >= WRITE_QUEUE_SLICE_MS) {
+        await yieldToEventLoop()
+        this.lastWriteQueueYield = performance.now()
+      }
       const owner = { active: true }
       return this.lockHolder.run(owner, async () => {
         try {

@@ -161,10 +161,7 @@ export function operation(
       ? {
           category,
           method: 'debug_traceTransaction',
-          params: [
-            `0x${traceID}`,
-            { disableMemory: true, disableStack: true, disableStorage: true },
-          ],
+          params: [`0x${traceID}`, { tracer: 'diagnostic' }],
         }
       : {
           category,

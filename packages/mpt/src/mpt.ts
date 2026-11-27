@@ -172,6 +172,8 @@ export class MerklePatriciaTrie {
       }
 
       this._db = new CheckpointDB({ db, cacheSize: this._opts.cacheSize, valueEncoding })
+      // Storage tries and historical views must keep the backing database's encoding.
+      this._opts.valueEncoding = valueEncoding ?? ValueEncoding.String
     }
 
     return this._db

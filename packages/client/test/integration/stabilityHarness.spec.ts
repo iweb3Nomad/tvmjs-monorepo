@@ -32,7 +32,8 @@ it.each([false, true])(
             'tsx',
             '--conditions=typescript',
             entry,
-            '--seconds=1',
+            '--seconds=60',
+            `--max-batches=${guard ? 1 : 2}`,
             '--clients=50',
             '--warmup=1',
             '--min-transactions=1',
@@ -53,7 +54,9 @@ it.each([false, true])(
       assert.isFalse(report.gates.duration)
       assert.isFalse(report.gates.memory)
       assert.isFalse(report.gates.transactions)
-      assert.isFalse(report.gates.lightweightDiagnostics)
+      assert.strictEqual(report.gates.lightweightDiagnostics, report.observed.traceRequests > 0)
+      if (!guard) assert.isTrue(report.gates.lightweightDiagnostics)
+      assert.isFalse(report.gates.productionSwapWorkload)
       assert.isAbove(report.observed.transactions, 0)
       assert.isAbove(report.observed.checks, 0)
       for (const category of ['native', 'contract', 'failure', 'debug'])

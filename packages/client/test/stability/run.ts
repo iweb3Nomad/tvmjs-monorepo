@@ -7,6 +7,7 @@ import { resolve } from 'node:path'
 import { performance } from 'node:perf_hooks'
 import { fileURLToPath } from 'node:url'
 
+import { DIAGNOSTIC_SCHEMA_VERSION } from '../../src/development/diagnosticErrors.ts'
 import { fixture, json, operation, snapshot } from './model.ts'
 import type { Category } from './model.ts'
 
@@ -23,6 +24,7 @@ for (const name of Object.keys(args))
       'seconds',
       'clients',
       'batch',
+      'max-batches',
       'warmup',
       'min-transactions',
       'max-rss-mib',
@@ -39,6 +41,7 @@ const number = (name: string, fallback: number) => {
 const duration = number('seconds', 14400),
   clients = number('clients', 50),
   batchSize = number('batch', 100),
+  maxBatches = args['max-batches'] === undefined ? undefined : number('max-batches', 1),
   warmup = number('warmup', 900),
   minTransactions = number('min-transactions', 1000000),
   maxRss = number('max-rss-mib', 2048) * 1024 * 1024
@@ -161,7 +164,11 @@ try {
   await command('start')
   const loadStart = performance.now()
   loadStarted = loadStart
-  while (performance.now() - loadStart < duration * 1000 && !failure) {
+  while (
+    performance.now() - loadStart < duration * 1000 &&
+    (maxBatches === undefined || checks < maxBatches) &&
+    !failure
+  ) {
     const operations = Array.from({ length: batchSize }, () =>
       operation(sequence++, lastHead, traceID),
     )
@@ -190,6 +197,9 @@ try {
             const body = await response.json()
             if (rpc) {
               assert.equal(body.error, undefined)
+              assert.equal(body.result.tracer, 'diagnostic')
+              assert.equal(body.result.schemaVersion, DIAGNOSTIC_SCHEMA_VERSION)
+              assert.equal(body.result.txid, traceID)
               assert.equal(body.result.failed, false)
               traces++
             } else if (op.tx) assert.equal(body.result, true, JSON.stringify(body))
@@ -284,7 +294,7 @@ try {
     eventLoopP99: loop !== null && loop <= 30,
     memory: warmup >= 900 && drift !== null && settled.length >= 2 && drift <= 8,
     stateChecks: checks > 0,
-    lightweightDiagnostics: false,
+    lightweightDiagnostics: traces > 0,
     productionSwapWorkload: false,
   }
   const report = {
@@ -298,6 +308,7 @@ try {
       durationSeconds: duration,
       clients,
       batchSize,
+      maxBatches,
       warmupSeconds: warmup,
       minTransactions,
       maxRssBytes: maxRss,
@@ -341,7 +352,6 @@ try {
         .digest('hex'),
     },
     limitations: [
-      'Lightweight diagnostic API is not implemented; debug trace/constant reads are measured instead.',
       'Router is a small deterministic constant-product fixture, not Uniswap/SunSwap.',
       'All canonical history is retained; no hidden reset, pruning or node rotation.',
       'Server memory is measured in a separate process; reference replay and HTTP load run in the parent.',

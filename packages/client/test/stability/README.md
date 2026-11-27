@@ -23,6 +23,7 @@ server child process. The parent generates load and hosts the reference node.
 | `--seconds` | `14400` | Requested load duration, in seconds. |
 | `--clients` | `50` | Concurrent HTTP workers, at most 1,000. |
 | `--batch` | `100` | Operations per checked batch; a multiple of 100, at most 10,000. |
+| `--max-batches` | Unlimited | Stop after this many verified batches for a fixed-work comparison. |
 | `--warmup` | `900` | Seconds before collecting the memory-drift baseline. |
 | `--min-transactions` | `1000000` | Additional configured transaction-count check. |
 | `--max-rss-mib` | `2048` | RSS guard for each of the server and supervisor processes. |
@@ -66,10 +67,10 @@ need a compiler. The compiler and contract fixtures are not TRON compiler
 differential evidence. Accounts, code, assets and initial pool balances are seeded.
 This router is a small fixture, not Uniswap or SunSwap.
 
-The planned lightweight diagnostic API is not implemented. Constant reads and
-historical debug traces exercise existing endpoints and do not satisfy that
-diagnostic requirement. Consequently the diagnostic and production swap gates
-are explicitly false until those workloads are implemented and measured.
+Historical traces request the diagnostic tracer. At least one response must
+match the requested transaction ID, diagnostic schema and expected result to
+satisfy the lightweight diagnostics gate. Production swap coverage requires a
+separate workload using a production contract.
 
 ## Outputs and gates
 
@@ -89,7 +90,7 @@ substantial memory, so it has the same RSS guard as the server.
 
 Formal acceptance requires at least four hours, 50 clients, one million
 transactions, no unexpected errors or requests over five seconds, event-loop
-P99 at most 30 ms, matching checked state, and the missing diagnostic/production
+P99 at most 30 ms, matching checked state, and the diagnostic and production
 swap workloads. Memory drift uses non-overlapping first/last five-minute RSS
 median windows after a warmup of at least 15 minutes, with growth at most 8%.
 It is `null` until valid windows exist. A shorter configured duration or a lower
@@ -99,3 +100,18 @@ Generated reports, raw samples and summaries belong in local output directories.
 The `results/` directory beside this README is ignored by Git. Retain the final
 report with its source hashes when investigating a run, and record its actual
 status without treating a short run as formal acceptance.
+
+## CPU and heap sampling
+
+Run the following from the repository root on Node 22.21 or later to sample
+both the load generator and the HTTP server. Node writes profiles by process
+and thread ID. Use an unprofiled run with the same batch count for latency
+comparisons. Heap profiles sample allocations still live at shutdown, when
+the load generator may already have released its reference node.
+
+```sh
+profile_dir=$(mktemp -d)
+NODE_OPTIONS="--cpu-prof --heap-prof --diagnostic-dir=$profile_dir" \
+  node --import tsx --conditions=typescript packages/client/test/stability/run.ts \
+  --seconds=120 --clients=50 --max-batches=24 --output="$profile_dir"
+```

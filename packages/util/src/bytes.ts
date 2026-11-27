@@ -15,7 +15,16 @@ const BIGINT_0 = BigInt(0)
 /**
  * @deprecated
  */
-export const bytesToUnprefixedHex = bytesToUnprefixedHexNoble
+export const bytesToUnprefixedHex: typeof bytesToUnprefixedHexNoble =
+  typeof Buffer !== 'undefined' && !('toHex' in Uint8Array.prototype)
+    ? (bytes) => {
+        // Older Node versions otherwise retain a concatenated string for every trie key.
+        if (bytes instanceof Uint8Array) {
+          return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('hex')
+        }
+        return bytesToUnprefixedHexNoble(bytes)
+      }
+    : bytesToUnprefixedHexNoble
 
 /**
  * Converts a {@link PrefixedHexString} to a {@link Uint8Array}
