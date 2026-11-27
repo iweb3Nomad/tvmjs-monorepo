@@ -566,9 +566,9 @@ The response is the complete text account list, including addresses, current bal
 From a source checkout, run `npm run test:stability -w @tvmjs/client` for the
 four-hour HTTP workload. See the [stability harness](test/stability/README.md)
 for shorter runs, state verification, resource limits and recorded results.
-Formal acceptance remains incomplete. Lightweight diagnostics and a production
-swap workload are still required. Keep reports and samples local; generated
-files under `test/stability/results/` are excluded from version control.
+The workload validates lightweight diagnostic traces over HTTP. The full
+four-hour stability run is still pending. Git ignores reports and samples
+saved under `test/stability/results/`.
 
 ## Development credentials
 
