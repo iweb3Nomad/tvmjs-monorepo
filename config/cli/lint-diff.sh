@@ -4,7 +4,7 @@ REMOTE=$(git rev-parse --symbolic-full-name --abbrev-ref @{u})
 if [ -z "$REMOTE" ]; then
     FILESCHANGED=". --ext .js,.ts"
 else
-    FILESCHANGED=$(git diff --diff-filter=d --name-only --relative $REMOTE | grep -E '\.(js|ts)')
+    FILESCHANGED=$(git diff --diff-filter=d --name-only --relative "$REMOTE" -- '*.js' '*.ts')
 fi
 
 echo $FILESCHANGED
@@ -34,7 +34,7 @@ if [ -z "$FILESCHANGED" ]; then
     exit
 fi
 
-eslint --config ./eslint.config.mjs $FILESCHANGED
+eslint --config ./eslint.config.mjs --no-warn-ignored $FILESCHANGED
 
 RETURN_CODE=$?
 

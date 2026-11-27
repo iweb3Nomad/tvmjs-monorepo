@@ -11,16 +11,17 @@ import { isHexString, padToEven, stripHexPrefix } from './internal.ts'
 import type { PrefixedHexString, TransformableToBytes } from './types.ts'
 
 const BIGINT_0 = BigInt(0)
+const nodeBuffer = globalThis.process?.getBuiltinModule?.('node:buffer')?.Buffer
 
 /**
  * @deprecated
  */
 export const bytesToUnprefixedHex: typeof bytesToUnprefixedHexNoble =
-  typeof Buffer !== 'undefined' && !('toHex' in Uint8Array.prototype)
+  nodeBuffer !== undefined && !('toHex' in Uint8Array.prototype)
     ? (bytes) => {
         // Older Node versions otherwise retain a concatenated string for every trie key.
         if (bytes instanceof Uint8Array) {
-          return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('hex')
+          return nodeBuffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('hex')
         }
         return bytesToUnprefixedHexNoble(bytes)
       }

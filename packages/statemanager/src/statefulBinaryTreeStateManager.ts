@@ -454,7 +454,9 @@ export class StatefulBinaryTreeStateManager implements StateManagerInterface {
       )
       const [value] = await this._tree.get(storageKey.slice(0, 31), [storageKey[31]])
       // A cached write of zero would create a leaf for a missing slot.
-      if (value != null) this._caches?.storage?.put(address, key, RLP.encode(value), false)
+      if (value !== null && value !== undefined) {
+        this._caches?.storage?.put(address, key, RLP.encode(value), false)
+      }
       return setLengthLeft(value ?? new Uint8Array(0), 32)
     })
 
