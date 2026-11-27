@@ -2,6 +2,7 @@ import { secp256k1 } from '@noble/curves/secp256k1.js'
 import { assert, describe, it } from 'vitest'
 
 import {
+  SECP256K1_ORDER_DIV_2,
   bigIntToBytes,
   ecrecover,
   fromRPCSig,
@@ -194,6 +195,15 @@ describe('isValidSignature', () => {
 })
 
 describe('message sig', () => {
+  it.each([27n, 28n])('enforces the exact compact low-s boundary for v=%s', (v) => {
+    const r = bigIntToBytes(SECP256K1_ORDER_DIV_2)
+    const s = bigIntToBytes(SECP256K1_ORDER_DIV_2)
+    assert.isTrue(isValidSignature(v, r, s))
+    assert.deepEqual(fromRPCSig(toCompactSig(v, r, s)), { v, r, s })
+    for (const invalid of [0n, SECP256K1_ORDER_DIV_2 + 1n, 1n << 255n]) {
+      assert.throws(() => toCompactSig(v, r, bigIntToBytes(invalid)), /low s/)
+    }
+  })
   const r = hexToBytes('0x99e71a99cb2270b8cac5254f9e99b6210c6c10224a1579cf389ef88b20a1abe9')
   const s = hexToBytes('0x129ff05af364204442bdb53ab6f18a99ab48acc9326fa689f228040429e3ca66')
 

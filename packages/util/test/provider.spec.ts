@@ -139,10 +139,7 @@ describe('fetchFromProvider', () => {
           { method: 'eth_blockNumber', params: [] },
           { timeout: 50 },
         )
-        const rejection =
-          status === 200
-            ? expect(request).rejects.toMatchObject({ name: 'AbortError' })
-            : expect(request).rejects.toThrow(/"status": 503,[\s\S]*Could not parse error message/)
+        const rejection = expect(request).rejects.toMatchObject({ name: 'AbortError' })
 
         await vi.advanceTimersByTimeAsync(49)
         expect(readBody).toHaveBeenCalledOnce()

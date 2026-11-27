@@ -100,6 +100,19 @@ describe('Net-zero storage writes', () => {
     assert.deepEqual(account.storageChanges, [])
     assert.deepEqual(account.storageReads, ['0x05'])
   })
+
+  it('retains a cross-transaction clear when the original value was omitted', () => {
+    const bal = createBlockLevelAccessList()
+    bal.addStorageWrite(address, slot, one, 1, zero)
+    bal.addStorageWrite(address, slot, two, 2)
+    bal.addStorageWrite(address, slot, zero, 2)
+    const expected = createBlockLevelAccessList()
+    expected.addStorageWrite(address, slot, one, 1, zero)
+    expected.addStorageWrite(address, slot, zero, 2, one)
+    assert.deepEqual(bal.serialize(), expected.serialize())
+    bal.addStorageWrite(address, slot, zero, 3)
+    assert.deepEqual(bal.serialize(), expected.serialize())
+  })
 })
 
 describe('Checkpoints', () => {

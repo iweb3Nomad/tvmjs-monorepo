@@ -14,7 +14,7 @@ import {
   utf8ToBytes,
 } from '@tvmjs/util'
 import { utils } from 'tronweb'
-import { assert, describe, it } from 'vitest'
+import { assert, describe, expect, it, vi } from 'vitest'
 
 import { TVMError, TronOutOfTimeError, createTVM, getActivePrecompiles } from '../src/index.ts'
 
@@ -124,6 +124,27 @@ function lowV(signature: Uint8Array): Uint8Array {
 }
 
 describe('java-tron OUT_OF_TIME: whole-transaction failure', () => {
+  it('propagates state read failures from the multisign precompile and reverts the caller', async () => {
+    const tvm = await createTVM({ common: commonAt('4.7.1') })
+    await tvm.stateManager.putCode(OUTER, OUTER_CODE)
+    await tvm.stateManager.putCode(FORWARDER, forwarderTo(0x0a))
+    const data = await multiSignInput(tvm, (sign) => [sign(1)])
+    const owner = new Address(data.slice(12, 32))
+    const failure = new Error('test account read failed')
+    const read = tvm.stateManager.getAccount.bind(tvm.stateManager)
+    const spy = vi.spyOn(tvm.stateManager, 'getAccount').mockImplementation(async (address) => {
+      if (address.equals(owner)) throw failure
+      return read(address)
+    })
+    try {
+      await expect(
+        tvm.runCall({ caller: CALLER, to: OUTER, data, gasLimit: GAS_LIMIT }),
+      ).rejects.toBe(failure)
+    } finally {
+      spy.mockRestore()
+    }
+    assert.deepEqual(await slot(tvm, OUTER, 0), new Uint8Array())
+  })
   it.each([false, true])(
     'fails the entire call from a nested precompile and reverts every frame (profiler=%s)',
     async (enabled) => {

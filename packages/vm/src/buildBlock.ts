@@ -51,12 +51,15 @@ import type { VM } from './vm.ts'
 export type BuildStatus = (typeof BuildStatus)[keyof typeof BuildStatus]
 export const BuildStatus = {
   Reverted: 'reverted',
+  Building: 'building',
+  Unpublished: 'unpublished',
+  Failed: 'failed',
   Build: 'build',
   Pending: 'pending',
 } as const
 
 type BlockStatus =
-  | { status: typeof BuildStatus.Pending | typeof BuildStatus.Reverted }
+  | { status: Exclude<BuildStatus, typeof BuildStatus.Build> }
   | { status: typeof BuildStatus.Build; block: Block }
 
 export class BlockBuilder {
@@ -78,6 +81,7 @@ export class BlockBuilder {
   private withdrawals?: Withdrawal[]
   private checkpointed = false
   private blockStatus: BlockStatus = { status: BuildStatus.Pending }
+  private unpublished?: Awaited<ReturnType<BlockBuilder['finalizeBlock']>>
 
   get transactionReceipts() {
     return this.transactionResults.map((result) => result.receipt)
@@ -124,14 +128,27 @@ export class BlockBuilder {
   }
 
   /**
-   * Throws if the block has already been built or reverted.
+   * Only a pending builder can accept transactions or begin finalization.
    */
   private checkStatus() {
+    this.checkFinalizationStatus()
     if (this.blockStatus.status === BuildStatus.Build) {
       throw EthereumJSErrorWithoutCode('Block has already been built')
     }
     if (this.blockStatus.status === BuildStatus.Reverted) {
       throw EthereumJSErrorWithoutCode('State has already been reverted')
+    }
+  }
+
+  private checkFinalizationStatus() {
+    if (this.blockStatus.status === BuildStatus.Unpublished) {
+      throw EthereumJSErrorWithoutCode('Block state is committed; retry build to publish the block')
+    }
+    if (this.blockStatus.status === BuildStatus.Building) {
+      throw EthereumJSErrorWithoutCode('Block finalization is in progress')
+    }
+    if (this.blockStatus.status === BuildStatus.Failed) {
+      throw EthereumJSErrorWithoutCode('Block finalization failed to persist or restore state')
     }
   }
 
@@ -271,6 +288,7 @@ export class BlockBuilder {
    * Reverts the checkpoint on the StateManager to reset the state from any transactions that have been run.
    */
   async revert() {
+    this.checkFinalizationStatus()
     if (this.checkpointed) {
       await this.vm.tvm.journal.revert()
       this.checkpointed = false
@@ -293,26 +311,63 @@ export class BlockBuilder {
    * lifecycle of a pending block so need to be provided only when the block is finalized.
    */
   async build(sealOpts?: SealBlockOpts) {
+    if (this.blockStatus.status === BuildStatus.Unpublished && this.unpublished !== undefined) {
+      const result = this.unpublished
+      this.blockStatus = { status: BuildStatus.Building }
+      try {
+        await this.vm.blockchain.putBlock(result.block)
+      } catch (error) {
+        this.blockStatus = { status: BuildStatus.Unpublished }
+        throw error
+      }
+      this.unpublished = undefined
+      this.blockStatus = { status: BuildStatus.Build, block: result.block }
+      return result
+    }
     this.checkStatus()
-    const { journal } = this.vm.tvm
-    // Finalization can change balances even when no transaction opened a checkpoint.
-    // Keep earlier transaction effects in their own checkpoint for a retry.
-    await journal.checkpoint()
-    let result
+    const { journal, blockLevelAccessList } = this.vm.tvm
+    blockLevelAccessList?.checkpoint()
+    this.blockStatus = { status: BuildStatus.Building }
+    let checkpointOpen = false
+    let committing = false
     try {
-      result = await this.finalizeBlock(sealOpts)
+      await journal.checkpoint()
+      checkpointOpen = true
+      const result = await this.finalizeBlock(sealOpts)
+      const commitState = async () => {
+        committing = true
+        await journal.commit()
+        if (this.checkpointed) {
+          await journal.commit()
+          this.checkpointed = false
+        }
+        blockLevelAccessList?.commit()
+        this.unpublished = result
+      }
+      const chain = this.vm.blockchain
+      if (this.blockOpts.putBlockIntoBlockchain && chain.putBlockWithState !== undefined) {
+        await chain.putBlockWithState(result.block, commitState)
+      } else {
+        await commitState()
+        if (this.blockOpts.putBlockIntoBlockchain) await chain.putBlock(result.block)
+      }
+      this.unpublished = undefined
+      this.blockStatus = { status: BuildStatus.Build, block: result.block }
+      return result
     } catch (error) {
-      await journal.revert()
+      if (this.unpublished !== undefined) {
+        this.blockStatus = { status: BuildStatus.Unpublished }
+      } else {
+        blockLevelAccessList?.revert(false)
+        // A rejected persistence operation may already have consumed a checkpoint.
+        this.blockStatus = { status: BuildStatus.Failed }
+        if (!committing) {
+          if (checkpointOpen) await journal.revert()
+          this.blockStatus = { status: BuildStatus.Pending }
+        }
+      }
       throw error
     }
-
-    this.blockStatus = { status: BuildStatus.Build, block: result.block }
-    await journal.commit()
-    if (this.checkpointed) {
-      await journal.commit()
-      this.checkpointed = false
-    }
-    return result
   }
 
   private async finalizeBlock(sealOpts?: SealBlockOpts) {
@@ -376,10 +431,6 @@ export class BlockBuilder {
       block = createSealedCliqueBlock(blockData, cs, this.blockOpts)
     } else {
       block = createBlock(blockData, blockOpts)
-    }
-
-    if (this.blockOpts.putBlockIntoBlockchain === true) {
-      await this.vm.blockchain.putBlock(block)
     }
 
     return { block, requests }

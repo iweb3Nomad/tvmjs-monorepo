@@ -393,6 +393,11 @@ export class Blockchain implements BlockchainInterface {
     await this._putBlockOrHeader(block, lockContext)
   }
 
+  /** Validate under the chain lock and publish only after the builder has committed its state. */
+  async putBlockWithState(block: Block, commitState: () => Promise<void>) {
+    await this._putBlockOrHeader(block, undefined, commitState)
+  }
+
   /**
    * Adds many headers to the blockchain.
    *
@@ -501,7 +506,11 @@ export class Blockchain implements BlockchainInterface {
    * header using the iterator method.
    * @hidden
    */
-  private async _putBlockOrHeader(item: Block | BlockHeader, lockContext?: unknown) {
+  private async _putBlockOrHeader(
+    item: Block | BlockHeader,
+    lockContext?: unknown,
+    commitState?: () => Promise<void>,
+  ) {
     await this.runWithLock<void>(async () => {
       // Save the current sane state in case _putBlockOrHeader midway with some
       // dirty changes in head trackers
@@ -521,6 +530,7 @@ export class Blockchain implements BlockchainInterface {
         if (isGenesis) {
           if (equalsBytes(this.genesisBlock.hash(), block.hash())) {
             // Try to re-put the existing genesis block, accept this
+            await commitState?.()
             return
           }
           throw EthereumJSErrorWithoutCode(
@@ -644,6 +654,7 @@ export class Blockchain implements BlockchainInterface {
           ancestorHeaders,
         )
         rollbackConsensus = prepared?.rollback
+        await commitState?.()
         await this.dbManager.batch(ops, prepared?.dbOps)
         rollbackConsensus = undefined
         if (prepared === undefined)

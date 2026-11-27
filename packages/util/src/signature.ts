@@ -97,6 +97,10 @@ export const toCompactSig = function (
     throw EthereumJSErrorWithoutCode('Invalid signature v value')
   }
 
+  const scalar = bytesToBigInt(s)
+  if (scalar === BIGINT_0 || scalar > SECP256K1_ORDER_DIV_2) {
+    throw EthereumJSErrorWithoutCode('Compact signatures require a canonical low s value')
+  }
   const signature = concatBytes(setLengthLeft(r, 32), setLengthLeft(s, 32))
   if (recovery === BIGINT_1) {
     signature[32] |= 0x80
@@ -182,7 +186,7 @@ export const isValidSignature = function (
     return false
   }
 
-  if (homesteadOrLater && sBigInt >= SECP256K1_ORDER_DIV_2) {
+  if (homesteadOrLater && sBigInt > SECP256K1_ORDER_DIV_2) {
     return false
   }
 

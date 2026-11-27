@@ -67,7 +67,13 @@ export const fetchFromProvider = async (
           {
             method: params.method,
             status: res.status,
-            message: await res.text().catch(() => {
+            message: await res.text().catch((error: unknown) => {
+              if (signal.aborted) throw signal.reason ?? error
+              if (
+                error instanceof Error &&
+                (error.name === 'TimeoutError' || error.name === 'AbortError')
+              )
+                throw error
               return 'Could not parse error message likely because of a network error'
             }),
           },

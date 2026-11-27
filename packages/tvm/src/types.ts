@@ -500,6 +500,8 @@ export type TVMMockBlock = {
 export interface TVMMockBlockchainInterface {
   getBlock(blockId: number): Promise<TVMMockBlock>
   putBlock(block: TVMMockBlock): Promise<void>
+  /** Validate the candidate, then commit its state before publishing the block. */
+  putBlockWithState?(block: TVMMockBlock, commitState: () => Promise<void>): Promise<void>
   shallowCopy(): TVMMockBlockchainInterface
 }
 
