@@ -145,6 +145,7 @@ export class CliqueConsensus implements Consensus {
    */
   public _cliqueSnapshots: Map<string, CliqueSnapshot> = new Map()
   private _persistedSnapshots = new Map<string, CliqueSnapshot>()
+  private readonly _sideSnapshots = new Map<string, CliqueSnapshot>()
   private _pendingDBOps?: Map<string, BatchDBOp<string>>
 
   DEBUG: boolean // Guard for debug logs
@@ -162,6 +163,7 @@ export class CliqueConsensus implements Consensus {
    * Note: this method must be called before consensus checks are used or type errors will occur
    */
   async setup({ blockchain, lockContext }: ConsensusOptions): Promise<void> {
+    this._sideSnapshots.clear()
     const previousBlockchain = this.blockchain
     this.blockchain = blockchain
     let prepared: Awaited<ReturnType<CliqueConsensus['_prepareConsensusUpdate']>> | undefined
@@ -234,11 +236,12 @@ export class CliqueConsensus implements Consensus {
     }
 
     const { header } = block
-    const valid = cliqueVerifySignature(header, this.cliqueActiveSigners(header.number))
+    const { signers } = await this._parentSnapshot(header)
+    const valid = cliqueVerifySignature(header, signers)
     if (!valid) {
       throw EthereumJSErrorWithoutCode('invalid PoA block signature (clique)')
     }
-    if (await this.cliqueCheckRecentlySigned(header)) {
+    if (await this.cliqueCheckRecentlySigned(header, signers.length)) {
       throw EthereumJSErrorWithoutCode('recently signed')
     }
 
@@ -248,7 +251,7 @@ export class CliqueConsensus implements Consensus {
       // only active (non-stale) votes will counted (if vote.blockNumber >= lastEpochBlockNumber
 
       const checkpointSigners = cliqueEpochTransitionSigners(header)
-      const activeSigners = this.cliqueActiveSigners(header.number)
+      const activeSigners = signers
       if (checkpointSigners.length !== activeSigners.length) {
         throw EthereumJSErrorWithoutCode(
           `checkpoint signer count (${checkpointSigners.length}) does not match active signer count (${activeSigners.length})`,
@@ -274,7 +277,7 @@ export class CliqueConsensus implements Consensus {
       throw EthereumJSErrorWithoutCode(`${msg} ${header.errorStr()}`)
     }
 
-    const signers = this.cliqueActiveSigners(header.number)
+    const { signers } = await this._parentSnapshot(header)
     if (signers.length === 0) {
       // abort if signers are unavailable
       const msg = 'no signers available'
@@ -588,13 +591,16 @@ export class CliqueConsensus implements Consensus {
    * @param header BlockHeader
    * @hidden
    */
-  private async cliqueCheckRecentlySigned(header: BlockHeader): Promise<boolean> {
+  private async cliqueCheckRecentlySigned(
+    header: BlockHeader,
+    signerCount: number,
+  ): Promise<boolean> {
     if (header.isGenesis() || header.number <= BIGINT_1) {
       // skip genesis, first block
       return false
     }
     const signer = cliqueSigner(header)
-    const limit = this.cliqueSignerLimit(header.number)
+    const limit = Math.floor(signerCount / 2) + 1
 
     // Traverse up to `limit - 1` ancestor headers along header.parentHash
     let currentHash = header.parentHash
@@ -930,8 +936,28 @@ export class CliqueConsensus implements Consensus {
    * @param targetHeader BlockHeader
    * @hidden
    */
+  private async _parentSnapshot(header: BlockHeader): Promise<CliqueSnapshot> {
+    const hash = bytesToHex(header.parentHash)
+    const known = this._cliqueSnapshots.get(hash) ?? this._sideSnapshots.get(hash)
+    if (known) return known
+    const parent = await this.blockchain!['_getHeader'](header.parentHash, header.number - BIGINT_1)
+    // Replay a fork in isolation; the active votes and pending database batch belong to the canonical chain.
+    const replay = new CliqueConsensus()
+    replay.blockchain = this.blockchain
+    replay._cliqueSnapshots = new Map([...this._cliqueSnapshots, ...this._sideSnapshots])
+    replay._pendingDBOps = new Map()
+    const snapshot = await replay._reconstructSnapshot(parent, false)
+    if (!snapshot) throw EthereumJSErrorWithoutCode('Cannot restore Clique parent snapshot')
+    this._sideSnapshots.set(hash, snapshot)
+    if (this._sideSnapshots.size > this.CLIQUE_SIGNER_HISTORY_BLOCK_LIMIT) {
+      this._sideSnapshots.delete(this._sideSnapshots.keys().next().value!)
+    }
+    return snapshot
+  }
+
   private async _reconstructSnapshot(
     targetHeader: BlockHeader,
+    persist = true,
   ): Promise<CliqueSnapshot | undefined> {
     if (!this.blockchain) return undefined
 
@@ -942,7 +968,7 @@ export class CliqueConsensus implements Consensus {
     this._pendingDBOps = new Map(parentDBOps)
 
     try {
-      const path: BlockHeader[] = []
+      const path: Uint8Array[] = []
       let current: BlockHeader = targetHeader
       let baseSnapshot: CliqueSnapshot | undefined = undefined
 
@@ -952,7 +978,7 @@ export class CliqueConsensus implements Consensus {
           baseSnapshot = snap
           break
         }
-        path.unshift(current)
+        path.push(current.hash())
         try {
           current = await this.blockchain['_getHeader'](
             current.parentHash,
@@ -987,7 +1013,7 @@ export class CliqueConsensus implements Consensus {
       this._cliqueLatestVotes = baseSnapshot.votes.map(cloneCliqueVote)
       this._cliqueLatestBlockSigners = baseSnapshot.blockSigners.map((s) => [s[0], s[1]])
       this._cliqueLatestSignerStates = this._cliqueLatestSignerStates.filter(
-        (s) => s[0] <= baseSnapshot!.blockNumber,
+        (s) => s[0] < baseSnapshot!.blockNumber,
       )
       if (
         this._cliqueLatestSignerStates.length === 0 ||
@@ -997,7 +1023,8 @@ export class CliqueConsensus implements Consensus {
         this._cliqueLatestSignerStates.push([baseSnapshot.blockNumber, [...baseSnapshot.signers]])
       }
 
-      for (const h of path) {
+      for (let i = path.length - 1; i >= 0; i--) {
+        const h = i === 0 ? targetHeader : await this.blockchain['_getHeader'](path[i])
         if (cliqueIsEpochTransition(h)) {
           this._cliqueLatestVotes = []
           await this.cliqueUpdateVotes()
@@ -1005,15 +1032,17 @@ export class CliqueConsensus implements Consensus {
           await this.cliqueUpdateVotes(h)
         }
         await this.cliqueUpdateLatestBlockSigners(h)
-        const hHash = bytesToHex(h.hash())
-        this._cliqueSnapshots.set(hHash, {
-          blockNumber: h.number,
-          blockHash: h.hash(),
-          signers: [...this.cliqueActiveSigners(h.number + BIGINT_1)],
-          votes: this._cliqueLatestVotes.map(cloneCliqueVote),
-          blockSigners: this._cliqueLatestBlockSigners.map((s) => [s[0], s[1]]),
-        })
+        if (i === 0 || (persist && i < this.CLIQUE_SIGNER_HISTORY_BLOCK_LIMIT)) {
+          this._cliqueSnapshots.set(bytesToHex(h.hash()), {
+            blockNumber: h.number,
+            blockHash: h.hash(),
+            signers: [...this.cliqueActiveSigners(h.number + BIGINT_1)],
+            votes: this._cliqueLatestVotes.map(cloneCliqueVote),
+            blockSigners: this._cliqueLatestBlockSigners.map((s) => [s[0], s[1]]),
+          })
+        }
       }
+      if (!persist) return this._cliqueSnapshots.get(bytesToHex(targetHeader.hash()))
 
       await this.cliqueUpdateSnapshots()
       if (parentDBOps !== undefined) {

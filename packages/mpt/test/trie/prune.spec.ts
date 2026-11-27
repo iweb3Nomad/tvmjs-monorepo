@@ -14,6 +14,15 @@ import { MerklePatriciaTrie, createMPT, isRawMPTNode } from '../../src/index.ts'
 import type { BranchMPTNode } from '../../src/index.ts'
 
 describe('Pruned trie tests', () => {
+  it('distinguishes an empty trie from a missing referenced node on deletion', async () => {
+    const trie = new MerklePatriciaTrie()
+    const key = Uint8Array.of(1)
+    await trie.del(key)
+    await trie.put(key, key)
+    const partial = new MerklePatriciaTrie({ root: trie.root() })
+    await expect(partial.del(key)).rejects.toThrow('Missing node in DB')
+  })
+
   it.each([
     [false, false, false],
     [false, false, true],
@@ -558,6 +567,8 @@ describe('Pruned trie tests', () => {
       const key3 = hexToBytes('0x20112299')
       const val3 = new Uint8Array(32).fill(0x99)
       await trie.put(key3, val3)
+      // After divergence the old leaf has just one incoming path.
+      assert.strictEqual(trie['_sharedNodeHashes']!.size, 0)
 
       const val1 = await trie.get(key1)
       assert.isNotNull(val1, 'key1 should remain readable')

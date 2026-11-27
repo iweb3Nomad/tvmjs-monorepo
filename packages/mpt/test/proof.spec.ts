@@ -9,6 +9,7 @@ import {
   updateMPTFromMerkleProof,
   verifyMPTWithMerkleProof,
   verifyMerkleProof,
+  verifyMerkleRangeProof,
 } from '../src/index.ts'
 
 describe('simple merkle proofs generation and verification', () => {
@@ -21,6 +22,8 @@ describe('simple merkle proofs generation and verification', () => {
 
     await trie.put(slot, Uint8Array.of(1))
     assert.isNull(await verifyMPTWithMerkleProof(trie, emptyRoot, slot, proof))
+    assert.isNull(await verifyMerkleProof(slot, proof, { root: emptyRoot }))
+    assert.isFalse(await verifyMerkleRangeProof(emptyRoot, slot, null, [], [], proof))
   })
 
   it('rejects an empty storage proof against a non-empty root', async () => {

@@ -255,6 +255,7 @@ export class MerklePatriciaTrie {
    */
   async get(key: Uint8Array, throwIfMissing = false): Promise<Uint8Array | null> {
     this.DEBUG && this.debug(`Key: ${bytesToHex(key)}`, ['get'])
+    if (equalsBytes(this.root(), this.EMPTY_TRIE_ROOT)) return null
     const { node, remaining } = await this.findPath(this.appliedKey(key), throwIfMissing)
     let value: Uint8Array | null = null
     if (node && remaining.length === 0) {
@@ -338,7 +339,8 @@ export class MerklePatriciaTrie {
     try {
       await this._ensureDagTracking()
       const appliedKey = skipKeyTransform ? key : this.appliedKey(key)
-      const { node, remaining, stack } = await this.findPath(appliedKey)
+      if (equalsBytes(this.root(), this.EMPTY_TRIE_ROOT)) return
+      const { node, remaining, stack } = await this.findPath(appliedKey, true)
       const keyExists = node !== null && remaining.length === 0 && node.value() !== null
 
       let ops: BatchDBOp[] = []
@@ -1249,14 +1251,26 @@ export class MerklePatriciaTrie {
     ) {
       const walkedActive = !this._dagTrackingComplete ? new Set<string>() : undefined
       const walkedShared = !this._dagTrackingComplete ? new Set<string>() : undefined
+      const singleRefs = new Set<string>()
+      const uncertain = new Set(
+        Array.from(candidateMap.keys()).filter((hash) => this._sharedNodeHashes?.has(hash)),
+      )
 
       try {
         await this.walkTrie(this.root(), async (nodeRef, node, _nibbles, walkController) => {
-          if (this._dagTrackingComplete && candidateMap.size === 0) {
+          if (this._dagTrackingComplete && candidateMap.size === 0 && uncertain.size === 0) {
             return
           }
           if (nodeRef !== null && nodeRef !== undefined && !Array.isArray(nodeRef)) {
             const refHex = bytesToUnprefixedHex(nodeRef as Uint8Array)
+            if (uncertain.has(refHex)) {
+              if (singleRefs.has(refHex)) {
+                singleRefs.delete(refHex)
+                uncertain.delete(refHex)
+              } else {
+                singleRefs.add(refHex)
+              }
+            }
             if (candidateMap.has(refHex)) {
               candidateMap.delete(refHex)
             }
@@ -1268,11 +1282,19 @@ export class MerklePatriciaTrie {
               }
             }
           }
-          if (node !== null && (!this._dagTrackingComplete || candidateMap.size > 0)) {
+          if (
+            node !== null &&
+            (!this._dagTrackingComplete || candidateMap.size > 0 || uncertain.size > 0)
+          ) {
             walkController.allChildren(node, _nibbles)
           }
         })
 
+        // A conservative shared mark expires when only one live path still uses the hash.
+        for (const hash of singleRefs) {
+          this._sharedNodeHashes?.delete(hash)
+          this._recordDeltaRemovedShared(hash)
+        }
         if (
           !this._dagTrackingComplete &&
           walkedActive !== undefined &&

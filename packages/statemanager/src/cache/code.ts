@@ -142,6 +142,12 @@ export class CodeCache extends Cache {
    * or deleted, without discarding checkpoint rollback history.
    */
   flush(): [string, CodeCacheElement][] {
+    const items = this.pendingWrites()
+    this.markFlushed(items)
+    return items
+  }
+
+  pendingWrites(): [string, CodeCacheElement][] {
     if (this.DEBUG) {
       this._debug(`Flushing cache on checkpoint ${this._checkpoints}`)
     }
@@ -157,12 +163,17 @@ export class CodeCache extends Cache {
       if (this._checkpoints > 0) this._saveCachePreState(cacheKeyHex)
       items.push([cacheKeyHex, elem])
     }
-    this._clearDirty()
-    this._evicted.clear()
-    if (this._checkpoints === 0) {
-      this._diffCache[0].clear()
-    }
     return items
+  }
+
+  markFlushed(items: [string, CodeCacheElement][]) {
+    for (const [address, value] of items) {
+      if (this._getElement(address) === value) this._setDirty(address, false)
+    }
+    if (this._dirtyKeys.size === 0) {
+      this._evicted.clear()
+      if (this._checkpoints === 0) this._diffCache[0].clear()
+    }
   }
 
   /**

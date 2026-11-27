@@ -144,6 +144,12 @@ export class AccountCache extends Cache {
    * or deleted, without discarding checkpoint rollback history.
    */
   flush(): [string, AccountCacheElement][] {
+    const items = this.pendingWrites()
+    this.markFlushed(items)
+    return items
+  }
+
+  pendingWrites(): [string, AccountCacheElement][] {
     if (this.DEBUG) {
       this._debug(`Flushing cache on checkpoint ${this._checkpoints}`)
     }
@@ -159,12 +165,17 @@ export class AccountCache extends Cache {
       if (this._checkpoints > 0) this._saveCachePreState(cacheKeyHex)
       items.push([cacheKeyHex, elem])
     }
-    this._clearDirty()
-    this._evicted.clear()
-    if (this._checkpoints === 0) {
-      this._diffCache[0].clear()
-    }
     return items
+  }
+
+  markFlushed(items: [string, AccountCacheElement][]) {
+    for (const [address, value] of items) {
+      if (this._getElement(address) === value) this._setDirty(address, false)
+    }
+    if (this._dirtyKeys.size === 0) {
+      this._evicted.clear()
+      if (this._checkpoints === 0) this._diffCache[0].clear()
+    }
   }
 
   /**

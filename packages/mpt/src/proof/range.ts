@@ -353,6 +353,7 @@ async function verifyMPTWithMerkleProof(
  * @param key - given path.
  */
 async function hasRightElement(trie: MerklePatriciaTrie, key: Nibbles): Promise<boolean> {
+  if (equalsBytes(trie.root(), trie.EMPTY_TRIE_ROOT)) return false
   let pos = 0
   let node: MPTNode | null = await trie.lookupNode(trie.root())
   while (node !== null) {

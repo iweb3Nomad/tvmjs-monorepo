@@ -612,7 +612,7 @@ export class MerkleStateManager implements StateManagerInterface {
     if (!this._tokenIdsIsComplete) {
       await this._ensureTokenRegistryComplete()
     }
-    const codeItems = this._caches?.code?.flush() ?? []
+    const codeItems = this._caches?.code?.pendingWrites() ?? []
     for (const item of codeItems) {
       const addr = createAddressFromString(`0x${item[0]}`)
 
@@ -632,7 +632,8 @@ export class MerkleStateManager implements StateManagerInterface {
       }
       await this.modifyAccountFields(addr, { codeHash })
     }
-    const storageItems = this._caches?.storage?.flush() ?? []
+    this._caches?.code?.markFlushed(codeItems)
+    const storageItems = this._caches?.storage?.pendingWrites() ?? []
     for (const item of storageItems) {
       const address = createAddressFromString(`0x${item[0]}`)
       const keyHex = item[1]
@@ -646,7 +647,8 @@ export class MerkleStateManager implements StateManagerInterface {
       }
     }
 
-    const accountItems = this._caches?.account?.flush() ?? []
+    this._caches?.storage?.markFlushed(storageItems)
+    const accountItems = this._caches?.account?.pendingWrites() ?? []
     for (const item of accountItems) {
       const addressHex = item[0]
       const addressBytes = unprefixedHexToBytes(addressHex)
@@ -659,6 +661,8 @@ export class MerkleStateManager implements StateManagerInterface {
         await trie.put(addressBytes, elem.accountRLP)
       }
     }
+
+    this._caches?.account?.markFlushed(accountItems)
 
     if (this._checkpointCount === 0 && this._tokenIdsCache.size > 0) {
       this._tokenIdsCache.forEach((v, k) => {

@@ -138,6 +138,7 @@ export class RPCStateManager implements StateManagerInterface {
    */
   async putCode(address: Address, value: Uint8Array): Promise<void> {
     await this.modifyAccountFields(address, { codeHash: this.keccakFunction(value) })
+    this._cacheGeneration++
     this._caches.code?.put(address, value)
   }
 
@@ -172,7 +173,7 @@ export class RPCStateManager implements StateManagerInterface {
     })
     value = toBytes(storage)
 
-    if (generation === this._cacheGeneration) await this.putStorage(address, key, value)
+    if (generation === this._cacheGeneration) this._caches.storage?.put(address, key, value)
     return value
   }
 
@@ -186,6 +187,7 @@ export class RPCStateManager implements StateManagerInterface {
    * If it is empty or filled with zeros, deletes the value.
    */
   async putStorage(address: Address, key: Uint8Array, value: Uint8Array): Promise<void> {
+    this._cacheGeneration++
     this._caches.storage?.put(address, key, value)
   }
 
@@ -194,6 +196,7 @@ export class RPCStateManager implements StateManagerInterface {
    * @param address - Address to clear the storage of
    */
   async clearStorage(address: Address): Promise<void> {
+    this._cacheGeneration++
     this._caches.storage?.clearStorage(address)
     this._clearedStorageStack[this._clearedStorageStack.length - 1].add(address.toString())
   }
@@ -275,6 +278,7 @@ export class RPCStateManager implements StateManagerInterface {
       )
     }
     const tokenIds = account === undefined ? [] : Object.keys(account.asset).map(tokenIdFromKey)
+    this._cacheGeneration++
     if (account !== undefined) {
       this._caches.account!.put(address, account)
     } else {
@@ -317,6 +321,7 @@ export class RPCStateManager implements StateManagerInterface {
       this._debug(`deleting account corresponding to ${address.toString()}`)
     }
     this._caches.deleteAccount(address)
+    this._cacheGeneration++
     this._clearedStorageStack[this._clearedStorageStack.length - 1].add(address.toString())
   }
 
@@ -362,6 +367,7 @@ export class RPCStateManager implements StateManagerInterface {
    * Partial implementation , called from the subclass.
    */
   async revert(): Promise<void> {
+    this._cacheGeneration++
     this._caches.revert()
     this._tokenIdStack.pop()
     this._clearedStorageStack.pop()

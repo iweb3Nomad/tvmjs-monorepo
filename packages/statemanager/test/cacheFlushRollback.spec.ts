@@ -1,6 +1,6 @@
 import { MerklePatriciaTrie } from '@tvmjs/mpt'
 import { Account, Address, bytesToHex } from '@tvmjs/util'
-import { assert, describe, it } from 'vitest'
+import { assert, describe, expect, it, vi } from 'vitest'
 
 import { CacheType, Caches, MerkleStateManager } from '../src/index.ts'
 
@@ -42,6 +42,18 @@ describe.each([CacheType.ORDERED_MAP, CacheType.LRU])(
       const initial = await readState(state)
       return { state, trie, caches, root, initial }
     }
+
+    it('retains pending accounts across a failed flush including evicted entries', async () => {
+      const { state, trie } = await setup(1)
+      await state.putAccount(address, new Account(0n, 23n))
+      await state.putAccount(otherAddress, new Account(0n, 42n))
+      vi.spyOn(trie, 'put').mockRejectedValueOnce(new Error('write failed'))
+      await expect(state.flush()).rejects.toThrow('write failed')
+      await state.flush()
+      state.clearCaches()
+      assert.strictEqual((await state.getAccount(address))?.balance, 23n)
+      assert.strictEqual((await state.getAccount(otherAddress))?.balance, 42n)
+    })
 
     it.each(['account', 'code', 'storage'] as const)(
       'restores %s after getting the state root inside a checkpoint',

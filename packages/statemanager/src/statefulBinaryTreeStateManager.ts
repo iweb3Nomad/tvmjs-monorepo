@@ -60,7 +60,7 @@ const ZEROVALUE = '0x00000000000000000000000000000000000000000000000000000000000
 export class StatefulBinaryTreeStateManager implements StateManagerInterface {
   protected _debug: Debugger
   protected _caches?: Caches
-  private readonly flushLock = new Lock()
+  private readonly stateLock = new Lock()
 
   preStateRoot: Uint8Array
   originalStorageCache: OriginalStorageCache
@@ -116,7 +116,9 @@ export class StatefulBinaryTreeStateManager implements StateManagerInterface {
    * Gets the account associated with `address` or `undefined` if account does not exist
    * @param address - Address of the `account` to get
    */
-  getAccount = async (address: Address): Promise<Account | undefined> => {
+  getAccount = (address: Address) => this.withStateLock(() => this.readAccount(address))
+
+  private readAccount = async (address: Address): Promise<Account | undefined> => {
     const elem = this._caches?.account?.get(address)
     if (elem !== undefined) {
       return elem.accountRLP !== undefined
@@ -207,7 +209,10 @@ export class StatefulBinaryTreeStateManager implements StateManagerInterface {
    * @param address - Address under which to store `account`
    * @param account - The account to store or undefined if to be deleted
    */
-  putAccount = async (address: Address, account?: Account): Promise<void> => {
+  putAccount = (address: Address, account?: Account) =>
+    this.withStateLock(() => this.writeAccount(address, account))
+
+  private writeAccount = async (address: Address, account?: Account): Promise<void> => {
     if (this.DEBUG) {
       this._debug(
         `putAccount address=${address} nonce=${account?.nonce} balance=${
@@ -222,7 +227,7 @@ export class StatefulBinaryTreeStateManager implements StateManagerInterface {
         await this._writeAccountToTree(address, account)
       } else {
         // Delete account
-        await this.deleteAccount(address)
+        await this.removeAccount(address)
       }
     } else {
       if (account !== undefined) {
@@ -254,7 +259,9 @@ export class StatefulBinaryTreeStateManager implements StateManagerInterface {
    * Deletes an account from state under the provided `address`.
    * @param address - Address of the account which should be deleted
    */
-  deleteAccount = async (address: Address): Promise<void> => {
+  deleteAccount = (address: Address) => this.withStateLock(() => this.removeAccount(address))
+
+  private removeAccount = async (address: Address): Promise<void> => {
     if (this.DEBUG) {
       this._debug(`Delete account ${address}`)
     }
@@ -267,16 +274,25 @@ export class StatefulBinaryTreeStateManager implements StateManagerInterface {
   }
 
   modifyAccountFields = async (address: Address, accountFields: AccountFields): Promise<void> => {
-    await modifyAccountFields(this, address, accountFields)
+    await this.withStateLock(() => this.updateAccountFields(address, accountFields))
   }
-  putCode = async (address: Address, value: Uint8Array): Promise<void> => {
-    if (this.DEBUG) {
-      this._debug(`putCode address=${address.toString()} value=${short(value)}`)
-    }
+  private updateAccountFields(address: Address, fields: AccountFields) {
+    return modifyAccountFields(
+      { getAccount: this.readAccount, putAccount: this.writeAccount },
+      address,
+      fields,
+    )
+  }
 
-    this._caches?.code?.put(address, value)
-    await this._writeCodeToTree(address, value)
-  }
+  putCode = (address: Address, value: Uint8Array): Promise<void> =>
+    this.withStateLock(async () => {
+      if (this.DEBUG) {
+        this._debug(`putCode address=${address.toString()} value=${short(value)}`)
+      }
+
+      this._caches?.code?.put(address, value)
+      await this._writeCodeToTree(address, value)
+    })
 
   private async _writeCodeToTree(address: Address, value: Uint8Array): Promise<void> {
     const codeHash = keccak_256(value)
@@ -285,8 +301,8 @@ export class StatefulBinaryTreeStateManager implements StateManagerInterface {
       return
     }
 
-    if ((await this.getAccount(address)) === undefined) {
-      await this.putAccount(address, new Account())
+    if ((await this.readAccount(address)) === undefined) {
+      await this.writeAccount(address, new Account())
     }
     if (this.DEBUG) {
       this._debug(`Update codeHash (-> ${short(codeHash)}) for account ${address}`)
@@ -324,127 +340,131 @@ export class StatefulBinaryTreeStateManager implements StateManagerInterface {
         codeChunks.slice(sliceStart, sliceEnd),
       )
     }
-    await this.modifyAccountFields(address, {
+    await this.updateAccountFields(address, {
       codeHash,
       codeSize: value.length,
     })
   }
 
-  getCode = async (address: Address): Promise<Uint8Array> => {
-    if (this.DEBUG) {
-      this._debug(`getCode address=${address.toString()}`)
-    }
-
-    const elem = this._caches?.code?.get(address)
-    if (elem !== undefined) {
-      return elem.code ?? new Uint8Array(0)
-    }
-
-    const account = await this.getAccount(address)
-    if (!account) {
-      return new Uint8Array(0)
-    }
-    if (!account.isContract()) {
-      return new Uint8Array(0)
-    }
-
-    // allocate the code
-    const codeSize = account.codeSize
-
-    const stems = generateBinaryTreeCodeStems(
-      Math.ceil(codeSize / BINARY_TREE_CODE_CHUNK_SIZE),
-      address,
-      this.hashFunction,
-    )
-    const chunkSuffixes = generateBinaryTreeChunkSuffixes(
-      Math.ceil(codeSize / BINARY_TREE_CODE_CHUNK_SIZE),
-    )
-
-    const chunksByStem = new Array(stems.length)
-    // Retrieve the code chunks stored in the first leaf node
-    chunksByStem[0] = await this._tree.get(
-      stems[0],
-      chunkSuffixes.slice(
-        0,
-        codeSize <= BINARY_TREE_CODE_OFFSET ? codeSize : BINARY_TREE_CODE_OFFSET,
-      ),
-    )
-
-    // Retrieve code chunks on any additional stems
-    for (let stem = 1; stem < stems.length; stem++) {
-      const sliceStart = BINARY_TREE_CODE_OFFSET + BINARY_TREE_NODE_WIDTH * (stem - 1)
-      const sliceEnd =
-        codeSize <= BINARY_TREE_CODE_OFFSET + BINARY_TREE_NODE_WIDTH * stem
-          ? codeSize
-          : BINARY_TREE_CODE_OFFSET + BINARY_TREE_NODE_WIDTH * stem
-      chunksByStem[stem] = await this._tree.get(
-        stems[stem],
-        chunkSuffixes.slice(sliceStart, sliceEnd),
-      )
-    }
-    const chunks = chunksByStem.flat()
-    const code = new Uint8Array(codeSize)
-    // Insert code chunks into final array (skipping PUSHDATA overflow indicator byte)
-    for (let x = 0; x < chunks.length; x++) {
-      if (chunks[x] === undefined)
-        throw EthereumJSErrorWithoutCode(`expected code chunk at index ${x}, got undefined`)
-
-      let lastChunkByteIndex = BINARY_TREE_CODE_CHUNK_SIZE
-      // Determine code ending byte (if we're on the last chunk)
-      if (x === chunks.length - 1) {
-        // On the last chunk, the slice either ends on a partial chunk (if codeSize doesn't exactly fit in full chunks), or a full chunk
-        lastChunkByteIndex = codeSize % BINARY_TREE_CODE_CHUNK_SIZE || BINARY_TREE_CODE_CHUNK_SIZE
+  getCode = (address: Address): Promise<Uint8Array> =>
+    this.withStateLock(async () => {
+      if (this.DEBUG) {
+        this._debug(`getCode address=${address.toString()}`)
       }
-      code.set(
-        chunks[x]!.slice(1, lastChunkByteIndex + 1),
-        code.byteOffset + x * BINARY_TREE_CODE_CHUNK_SIZE,
+
+      const elem = this._caches?.code?.get(address)
+      if (elem !== undefined) {
+        return elem.code ?? new Uint8Array(0)
+      }
+
+      const account = await this.readAccount(address)
+      if (!account) {
+        return new Uint8Array(0)
+      }
+      if (!account.isContract()) {
+        return new Uint8Array(0)
+      }
+
+      // allocate the code
+      const codeSize = account.codeSize
+
+      const stems = generateBinaryTreeCodeStems(
+        Math.ceil(codeSize / BINARY_TREE_CODE_CHUNK_SIZE),
+        address,
+        this.hashFunction,
       )
-    }
-    this._caches?.code?.put(address, code)
+      const chunkSuffixes = generateBinaryTreeChunkSuffixes(
+        Math.ceil(codeSize / BINARY_TREE_CODE_CHUNK_SIZE),
+      )
 
-    return code
-  }
+      const chunksByStem = new Array(stems.length)
+      // Retrieve the code chunks stored in the first leaf node
+      chunksByStem[0] = await this._tree.get(
+        stems[0],
+        chunkSuffixes.slice(
+          0,
+          codeSize <= BINARY_TREE_CODE_OFFSET ? codeSize : BINARY_TREE_CODE_OFFSET,
+        ),
+      )
 
-  getCodeSize = async (address: Address): Promise<number> => {
-    const accountBytes = (
-      await this._tree.get(getBinaryTreeStem(this.hashFunction, address), [
-        BinaryTreeLeafType.BasicData,
-      ])
-    )[0]
-    if (accountBytes === null) return 0
-    return decodeBinaryTreeLeafBasicData(accountBytes).codeSize
-  }
-  getStorage = async (address: Address, key: Uint8Array): Promise<Uint8Array> => {
-    if (key.length !== 32) {
-      throw EthereumJSErrorWithoutCode('Storage key must be 32 bytes long')
-    }
-    const cachedValue = this._caches?.storage?.get(address, key)
-    if (cachedValue !== undefined) {
-      const decoded = RLP.decode(cachedValue ?? new Uint8Array(0)) as Uint8Array
-      return decoded
-    }
+      // Retrieve code chunks on any additional stems
+      for (let stem = 1; stem < stems.length; stem++) {
+        const sliceStart = BINARY_TREE_CODE_OFFSET + BINARY_TREE_NODE_WIDTH * (stem - 1)
+        const sliceEnd =
+          codeSize <= BINARY_TREE_CODE_OFFSET + BINARY_TREE_NODE_WIDTH * stem
+            ? codeSize
+            : BINARY_TREE_CODE_OFFSET + BINARY_TREE_NODE_WIDTH * stem
+        chunksByStem[stem] = await this._tree.get(
+          stems[stem],
+          chunkSuffixes.slice(sliceStart, sliceEnd),
+        )
+      }
+      const chunks = chunksByStem.flat()
+      const code = new Uint8Array(codeSize)
+      // Insert code chunks into final array (skipping PUSHDATA overflow indicator byte)
+      for (let x = 0; x < chunks.length; x++) {
+        if (chunks[x] === undefined)
+          throw EthereumJSErrorWithoutCode(`expected code chunk at index ${x}, got undefined`)
 
-    const account = await this.getAccount(address)
-    if (!account) {
-      return new Uint8Array()
-    }
-    const storageKey = getBinaryTreeKeyForStorageSlot(
-      address,
-      bytesToBigInt(key),
-      this.hashFunction,
-    )
-    const [value] = await this._tree.get(storageKey.slice(0, 31), [storageKey[31]])
-    // A cached write of zero would create a leaf for a missing slot.
-    if (value != null) this._caches?.storage?.put(address, key, RLP.encode(value))
-    return setLengthLeft(value ?? new Uint8Array(0), 32)
-  }
+        let lastChunkByteIndex = BINARY_TREE_CODE_CHUNK_SIZE
+        // Determine code ending byte (if we're on the last chunk)
+        if (x === chunks.length - 1) {
+          // On the last chunk, the slice either ends on a partial chunk (if codeSize doesn't exactly fit in full chunks), or a full chunk
+          lastChunkByteIndex = codeSize % BINARY_TREE_CODE_CHUNK_SIZE || BINARY_TREE_CODE_CHUNK_SIZE
+        }
+        code.set(
+          chunks[x]!.slice(1, lastChunkByteIndex + 1),
+          code.byteOffset + x * BINARY_TREE_CODE_CHUNK_SIZE,
+        )
+      }
+      this._caches?.code?.put(address, code)
 
-  putStorage = async (address: Address, key: Uint8Array, value: Uint8Array): Promise<void> => {
-    this._caches?.storage?.put(address, key, RLP.encode(value))
-    if (this._caches?.storage === undefined) {
-      await this._writeStorageToTree(address, key, value)
-    }
-  }
+      return code
+    })
+
+  getCodeSize = (address: Address): Promise<number> =>
+    this.withStateLock(async () => {
+      const accountBytes = (
+        await this._tree.get(getBinaryTreeStem(this.hashFunction, address), [
+          BinaryTreeLeafType.BasicData,
+        ])
+      )[0]
+      if (accountBytes === null) return 0
+      return decodeBinaryTreeLeafBasicData(accountBytes).codeSize
+    })
+  getStorage = (address: Address, key: Uint8Array): Promise<Uint8Array> =>
+    this.withStateLock(async () => {
+      if (key.length !== 32) {
+        throw EthereumJSErrorWithoutCode('Storage key must be 32 bytes long')
+      }
+      const cachedValue = this._caches?.storage?.get(address, key)
+      if (cachedValue !== undefined) {
+        const decoded = RLP.decode(cachedValue ?? new Uint8Array(0)) as Uint8Array
+        return decoded
+      }
+
+      const account = await this.readAccount(address)
+      if (!account) {
+        return new Uint8Array()
+      }
+      const storageKey = getBinaryTreeKeyForStorageSlot(
+        address,
+        bytesToBigInt(key),
+        this.hashFunction,
+      )
+      const [value] = await this._tree.get(storageKey.slice(0, 31), [storageKey[31]])
+      // A cached write of zero would create a leaf for a missing slot.
+      if (value != null) this._caches?.storage?.put(address, key, RLP.encode(value), false)
+      return setLengthLeft(value ?? new Uint8Array(0), 32)
+    })
+
+  putStorage = (address: Address, key: Uint8Array, value: Uint8Array): Promise<void> =>
+    this.withStateLock(async () => {
+      this._caches?.storage?.put(address, key, RLP.encode(value))
+      if (this._caches?.storage === undefined) {
+        await this._writeStorageToTree(address, key, value)
+      }
+    })
 
   private async _writeStorageToTree(
     address: Address,
@@ -459,48 +479,53 @@ export class StatefulBinaryTreeStateManager implements StateManagerInterface {
     await this._tree.put(storageKey.slice(0, 31), [storageKey[31]], [setLengthLeft(value, 32)])
   }
 
-  clearStorage = async (address: Address): Promise<void> => {
-    this._caches?.storage?.clearStorage(address)
-  }
+  clearStorage = (address: Address): Promise<void> =>
+    this.withStateLock(async () => {
+      this._caches?.storage?.clearStorage(address)
+    })
 
-  checkpoint = async (): Promise<void> => {
-    this._tree.checkpoint()
-    this._caches?.checkpoint()
-    this._checkpointCount++
-  }
-  commit = async (): Promise<void> => {
-    await this._tree.commit()
-    this._caches?.commit()
-    this._checkpointCount--
+  checkpoint = (): Promise<void> =>
+    this.withStateLock(async () => {
+      this._tree.checkpoint()
+      this._caches?.checkpoint()
+      this._checkpointCount++
+    })
+  commit = (): Promise<void> =>
+    this.withStateLock(async () => {
+      await this._tree.commit()
+      this._caches?.commit()
+      this._checkpointCount--
 
-    if (this._checkpointCount === 0) {
-      await this.flush()
-      this.originalStorageCache.clear()
-    }
+      if (this._checkpointCount === 0) {
+        await this.flushCaches()
+        this.originalStorageCache.clear()
+      }
 
-    if (this.DEBUG) {
-      this._debug(`state checkpoint committed`)
-    }
-  }
-  revert = async (): Promise<void> => {
-    await this._tree.revert()
-    this._caches?.revert()
+      if (this.DEBUG) {
+        this._debug(`state checkpoint committed`)
+      }
+    })
+  revert = (): Promise<void> =>
+    this.withStateLock(async () => {
+      await this._tree.revert()
+      this._caches?.revert()
 
-    this._checkpointCount--
+      this._checkpointCount--
 
-    if (this._checkpointCount === 0) {
-      await this.flush()
-      this.originalStorageCache.clear()
-    }
-  }
+      if (this._checkpointCount === 0) {
+        await this.flushCaches()
+        this.originalStorageCache.clear()
+      }
+    })
 
-  flush = async (): Promise<void> => {
-    if (this._caches === undefined) return
-    await this.flushLock.acquire()
+  flush = () => this.withStateLock(() => this.flushCaches())
+
+  private async withStateLock<T>(work: () => Promise<T>): Promise<T> {
+    await this.stateLock.acquire()
     try {
-      await this.flushCaches()
+      return await work()
     } finally {
-      this.flushLock.release()
+      this.stateLock.release()
     }
   }
 
@@ -528,7 +553,7 @@ export class StatefulBinaryTreeStateManager implements StateManagerInterface {
       if (value === undefined) continue
 
       const decoded = RLP.decode(value) as Uint8Array
-      const account = await this.getAccount(address)
+      const account = await this.readAccount(address)
       if (account) {
         await this._writeStorageToTree(address, keyBytes, decoded)
       }
@@ -741,14 +766,17 @@ export class StatefulBinaryTreeStateManager implements StateManagerInterface {
   }
 
   async getStateRoot(): Promise<Uint8Array> {
-    await this.flush()
-    return this._tree.root()
+    return this.withStateLock(async () => {
+      await this.flushCaches()
+      return this._tree.root()
+    })
   }
 
   setStateRoot(stateRoot: Uint8Array, clearCache?: boolean): Promise<void> {
-    this._tree.root(stateRoot)
-    clearCache === true && this.clearCaches()
-    return Promise.resolve()
+    return this.withStateLock(async () => {
+      this._tree.root(stateRoot)
+      if (clearCache) this.clearCaches()
+    })
   }
   hasStateRoot(root: Uint8Array): Promise<boolean> {
     return this._tree.checkRoot(root)

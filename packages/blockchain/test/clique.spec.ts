@@ -28,7 +28,7 @@ import {
 } from '@tvmjs/testdata'
 
 import type { Block } from '@tvmjs/block'
-import type { CliqueConfig, Common } from '@tvmjs/common'
+import type { Common } from '@tvmjs/common'
 import type { ConsensusDict } from '../src/index.ts'
 import { cliqueCommon } from './util.ts'
 
@@ -567,23 +567,28 @@ describe('Clique: Initialization', () => {
   })
 
   it('should throw if signer in epoch checkpoint is not active', async () => {
-    const { blockchain } = await initWithSigners([SIGNER_A])
+    const common = cliqueCommon(1)
+    const { blockchain } = await initWithSigners([SIGNER_A], common)
     // @ts-expect-error -- Assign to read-only property
     blockchain['_validateBlocks'] = false
     // _validateConsensus needs to be true to trigger this test condition
     // @ts-expect-error -- Assign to read-only property
     blockchain['_validateConsensus'] = true
-    const number = (COMMON.consensusConfig() as CliqueConfig).epoch
+    const number = 1n
     const unauthorizedSigner = createAddressFromString('0x00a839de7922491683f547a67795204763ff8237')
     const extraData = concatBytes(
       new Uint8Array(32),
       unauthorizedSigner.toBytes(),
       new Uint8Array(65),
     )
-    const block = createSealedCliqueBlock({ header: { number, extraData } }, SIGNER_A.privateKey, {
-      common: COMMON,
-      freeze: false,
-    })
+    const block = createSealedCliqueBlock(
+      { header: { number, extraData, parentHash: blockchain.genesisBlock.hash() } },
+      SIGNER_A.privateKey,
+      {
+        common,
+        freeze: false,
+      },
+    )
     try {
       await blockchain.putBlock(block)
       assert.fail('should fail')
@@ -629,12 +634,13 @@ describe('Clique: Initialization', () => {
     ]
 
     for (const testCase of cases) {
-      const { blockchain } = await initWithSigners([SIGNER_A, SIGNER_B])
+      const common = cliqueCommon(1)
+      const { blockchain } = await initWithSigners([SIGNER_A, SIGNER_B], common)
       // @ts-expect-error -- Assign to read-only property
       blockchain['_validateBlocks'] = false
       // @ts-expect-error -- Assign to read-only property
       blockchain['_validateConsensus'] = true
-      const number = BigInt((COMMON.consensusConfig() as CliqueConfig).epoch)
+      const number = 1n
       const activeAddresses = (blockchain.consensus as CliqueConsensus).cliqueActiveSigners(number)
       const availableSigners = [SIGNER_A, SIGNER_B]
       const activeSigners = activeAddresses.map(
@@ -647,9 +653,9 @@ describe('Clique: Initialization', () => {
         new Uint8Array(65),
       )
       const block = createSealedCliqueBlock(
-        { header: { number, extraData } },
+        { header: { number, extraData, parentHash: blockchain.genesisBlock.hash() } },
         activeSigners[0].privateKey,
-        { common: COMMON, freeze: false },
+        { common, freeze: false },
       )
 
       await expect(blockchain.putBlock(block), testCase.name).rejects.toThrow(testCase.error)
@@ -1290,6 +1296,32 @@ describe('Clique: Redundant votes', () => {
 })
 
 describe('clique: reorgs', () => {
+  it('rebuilds only the retained window of snapshots during head recovery', async () => {
+    const { blockchain, blocks } = await initWithSigners([SIGNER_A])
+    for (let n = 0; n < 6; n++) await addNextBlock(blockchain, blocks, SIGNER_A)
+    const consensus = blockchain.consensus as CliqueConsensus
+    consensus['CLIQUE_SIGNER_HISTORY_BLOCK_LIMIT'] = 2
+    for (const block of blocks.slice(1)) consensus._cliqueSnapshots.delete(bytesToHex(block.hash()))
+    assert.isDefined(await consensus['_reconstructSnapshot'](blocks[6].header))
+    assert.deepEqual(
+      Array.from(consensus._cliqueSnapshots.values(), (snapshot) => snapshot.blockNumber),
+      [0n, 5n, 6n],
+    )
+  })
+
+  it('validates a signer authorized only on the side branch', async () => {
+    const { blockchain, blocks } = await initWithSigners([SIGNER_A])
+    const side = await initWithSigners([SIGNER_A])
+    for (let n = 0; n < 5; n++) await addNextBlock(blockchain, blocks, SIGNER_A)
+    await addNextBlock(side.blockchain, side.blocks, SIGNER_A, [SIGNER_B, true])
+    await addNextBlock(side.blockchain, side.blocks, SIGNER_B)
+    for (const block of side.blocks.slice(1)) await blockchain.putBlock(block)
+    assert.deepEqual((await blockchain.getCanonicalHeadHeader()).hash(), blocks[5].hash())
+    assert.deepEqual((blockchain.consensus as CliqueConsensus).cliqueActiveSigners(6n), [
+      SIGNER_A.address,
+    ])
+  })
+
   it('Two signers, voting to add one other signer, then reorg and revoke this addition', async () => {
     const { blocks, blockchain } = await initWithSigners([SIGNER_A, SIGNER_B])
     const genesis = blocks[0]

@@ -38,6 +38,41 @@ describe.each([CacheType.ORDERED_MAP, CacheType.LRU])(
       assert.deepEqual(await state.getStateRoot(), await direct.getStateRoot())
     })
 
+    it('orders cache writes after an in-progress flush', async () => {
+      const { tree, state } = await createState()
+      await state.putAccount(address, new Account(0n, 1n))
+      const put = tree.put.bind(tree)
+      let resume!: () => void
+      const gate = new Promise<void>((resolve) => {
+        resume = resolve
+      })
+      let entered!: () => void
+      const writing = new Promise<void>((resolve) => {
+        entered = resolve
+      })
+      tree.put = async (...args) => {
+        entered()
+        await gate
+        return put(...args)
+      }
+      const flushing = state.flush()
+      await writing
+      let wroteNext = false
+      const next = state.putAccount(address, new Account(0n, 2n)).then(() => {
+        wroteNext = true
+      })
+      await Promise.resolve()
+      const wroteDuringFlush = wroteNext
+      resume()
+      await flushing
+      await next
+      assert.isFalse(wroteDuringFlush)
+      const reader = new StatefulBinaryTreeStateManager({ tree })
+      assert.strictEqual((await reader.getAccount(address))?.balance, 1n)
+      await state.flush()
+      assert.strictEqual((await reader.getAccount(address))?.balance, 2n)
+    })
+
     it('keeps a checkpoint reversible after reading its current root', async () => {
       const { state } = await createState()
       const direct = new StatefulBinaryTreeStateManager({})
@@ -181,12 +216,13 @@ describe.each([CacheType.ORDERED_MAP, CacheType.LRU])(
     })
 
     it('preserves stored values when reverting an account deletion after cached reads', async () => {
-      const { tree, state } = await createState()
+      const { tree, state, caches } = await createState()
       const initial = new StatefulBinaryTreeStateManager({ tree })
       await initial.putAccount(address, new Account(0n, 100n))
       await initial.putStorage(address, slot, value)
       const originalRoot = tree.root().slice()
       assert.deepEqual(await state.getStorage(address, slot), value)
+      assert.deepEqual(caches.storage!.pendingWrites(), [])
 
       await state.checkpoint()
       await state.deleteAccount(address)

@@ -42,6 +42,27 @@ describe('RPC snapshot cache isolation', () => {
   const address = new Address(new Uint8Array(20).fill(1))
   const slot = new Uint8Array(32)
 
+  it.each(['write', 'clear', 'delete'])(
+    'preserves a local %s while storage is loading',
+    async (operation) => {
+      let finish!: (response: string) => void
+      const response = new Promise<string>((resolve) => {
+        finish = resolve
+      })
+      mockRPC(() => response)
+      const state = new RPCStateManager({ provider, blockTag: 1n })
+      const read = state.getStorage(address, slot)
+      if (operation === 'write') await state.putStorage(address, slot, Uint8Array.of(2))
+      if (operation === 'clear') await state.clearStorage(address)
+      if (operation === 'delete') await state.deleteAccount(address)
+      finish('0x01')
+      await read
+      expect(bytesToHex(await state.getStorage(address, slot))).toBe(
+        operation === 'write' ? '0x02' : '0x',
+      )
+    },
+  )
+
   it.each(['switch', 'switch back', 'clear'])(
     'isolates pending code reads after a cache reset (%s)',
     async (reset) => {

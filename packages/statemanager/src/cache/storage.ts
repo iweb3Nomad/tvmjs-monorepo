@@ -91,12 +91,12 @@ export class StorageCache extends Cache {
    * @param key - Storage key
    * @param val - RLP-encoded storage value
    */
-  put(address: Address, key: Uint8Array, value: Uint8Array): void {
+  put(address: Address, key: Uint8Array, value: Uint8Array, dirty = true): void {
     // Using deprecated bytesToUnprefixedHex for performance: used as Map keys for cache lookups.
     const addressHex = bytesToUnprefixedHex(address.bytes)
     const keyHex = bytesToUnprefixedHex(key)
     this._saveCachePreState(addressHex, keyHex)
-    this._setDirty(`${addressHex}:${keyHex}`, true)
+    if (dirty) this._setDirty(`${addressHex}:${keyHex}`, true)
 
     if (this.DEBUG) {
       this._debug(
@@ -175,6 +175,12 @@ export class StorageCache extends Cache {
    * or deleted, without discarding checkpoint rollback history.
    */
   flush(): [string, string, Uint8Array | undefined][] {
+    const items = this.pendingWrites()
+    this.markFlushed(items)
+    return items
+  }
+
+  pendingWrites(): [string, string, Uint8Array | undefined][] {
     if (this.DEBUG) {
       this._debug(`Flushing cache on checkpoint ${this._checkpoints}`)
     }
@@ -195,12 +201,18 @@ export class StorageCache extends Cache {
         )
       }
     }
-    this._clearDirty()
-    this._evicted.clear()
-    if (this._checkpoints === 0) {
-      this._diffCache[0].clear()
-    }
     return items
+  }
+
+  markFlushed(items: [string, string, Uint8Array | undefined][]) {
+    for (const [address, key, value] of items) {
+      if (this._getStorageMap(address)?.get(key) === value)
+        this._setDirty(`${address}:${key}`, false)
+    }
+    if (this._dirtyKeys.size === 0) {
+      this._evicted.clear()
+      if (this._checkpoints === 0) this._diffCache[0].clear()
+    }
   }
 
   /**
