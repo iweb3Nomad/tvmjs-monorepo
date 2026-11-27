@@ -20,9 +20,9 @@ import type { DecodedRevert, DiagnosticFailureCategory } from './diagnosticError
 export interface DiagnosticTracerConfig {
   /** Include aggregated call frames in `calls`. Defaults to true. */
   includeCalls?: boolean
-  /** Maximum call frames stored in `calls`. Defaults to 256. */
+  /** Maximum call frames stored in `calls`. Accepts 1 to 4096, defaults to 256. */
   maxCallFrames?: number
-  /** Maximum bytes captured from revert/return payloads. Defaults to 4096. */
+  /** Maximum bytes captured from revert/return payloads. Accepts 0 to 1048576, defaults to 4096. */
   maxReturnDataBytes?: number
 }
 

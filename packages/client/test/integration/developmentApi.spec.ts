@@ -764,6 +764,14 @@ describe('namespaced development APIs', () => {
       [{ disableMemory: 'false' }, /disableMemory must be a boolean/],
       [{ disableStack: 1 }, /disableStack must be a boolean/],
       [{ disableStorage: null }, /disableStorage must be a boolean/],
+      [
+        { tracer: 'diagnostic', tracerConfig: { maxCallFrames: 4097 } },
+        /maxCallFrames must be an integer from 1 to 4096/,
+      ],
+      [
+        { tracer: 'diagnostic', tracerConfig: { maxReturnDataBytes: 1_048_577 } },
+        /maxReturnDataBytes must be an integer from 0 to 1048576/,
+      ],
     ]
     for (const [options, message] of cases) {
       await rejects(node.debug.traceTransaction(txid, options as any), message)

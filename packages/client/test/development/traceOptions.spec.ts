@@ -42,6 +42,15 @@ describe('trace options validation', () => {
   })
 
   it.each([
+    { maxCallFrames: 1, maxReturnDataBytes: 0 },
+    { maxCallFrames: 4096, maxReturnDataBytes: 1_048_576 },
+  ])('accepts inclusive diagnostic capture limits %j', (tracerConfig) => {
+    expect(parseTraceOptions({ tracer: 'diagnostic', tracerConfig }).tracerConfig).toEqual(
+      tracerConfig,
+    )
+  })
+
+  it.each([
     null,
     [],
     true,

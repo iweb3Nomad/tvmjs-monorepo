@@ -508,8 +508,8 @@ Inspired by Hardhat/geth tracers, passing `{ tracer: 'diagnostic', tracerConfig?
 | Field | Default | Meaning |
 | --- | --- | --- |
 | `includeCalls` | `true` | Include aggregated call frames in `calls`. Set to `false` for minimal summaries. |
-| `maxCallFrames` | `256` | Positive safe integer cap on recorded `calls` entries before marking `callsTruncated: true`. |
-| `maxReturnDataBytes` | `4096` | Non-negative safe integer cap on captured raw revert/return bytes (`truncated: true` if exceeded). |
+| `maxCallFrames` | `256` | Integer from 1 to 4,096 inclusive. Additional call frames set `callsTruncated: true`. |
+| `maxReturnDataBytes` | `4096` | Integer from 0 to 1,048,576 (1 MiB) inclusive. Caps the raw bytes captured from each return or revert payload. |
 
 The diagnostic payload is pure JSON (`schemaVersion: '1.0.0'`) containing:
 

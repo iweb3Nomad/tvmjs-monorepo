@@ -40,6 +40,9 @@ export type DiagnosticTraceOptions = TraceOptions & { tracer: 'diagnostic' }
 
 type ParsedTraceOptions = Omit<TraceOptions, 'timeout'> & { timeout: number }
 
+const MAX_CALL_FRAMES = 4096
+const MAX_RETURN_DATA_BYTES = 1024 * 1024
+
 function parseDiagnosticTracerConfig(value: unknown): DiagnosticTracerConfig {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) {
     throw new InvalidParamsError('tracerConfig must be an object')
@@ -56,9 +59,12 @@ function parseDiagnosticTracerConfig(value: unknown): DiagnosticTracerConfig {
     if (
       typeof input.maxCallFrames !== 'number' ||
       !Number.isSafeInteger(input.maxCallFrames) ||
-      input.maxCallFrames <= 0
+      input.maxCallFrames <= 0 ||
+      input.maxCallFrames > MAX_CALL_FRAMES
     ) {
-      throw new InvalidParamsError('tracerConfig.maxCallFrames must be a positive safe integer')
+      throw new InvalidParamsError(
+        `tracerConfig.maxCallFrames must be an integer from 1 to ${MAX_CALL_FRAMES}`,
+      )
     }
     config.maxCallFrames = input.maxCallFrames
   }
@@ -66,10 +72,11 @@ function parseDiagnosticTracerConfig(value: unknown): DiagnosticTracerConfig {
     if (
       typeof input.maxReturnDataBytes !== 'number' ||
       !Number.isSafeInteger(input.maxReturnDataBytes) ||
-      input.maxReturnDataBytes < 0
+      input.maxReturnDataBytes < 0 ||
+      input.maxReturnDataBytes > MAX_RETURN_DATA_BYTES
     ) {
       throw new InvalidParamsError(
-        'tracerConfig.maxReturnDataBytes must be a non-negative safe integer',
+        `tracerConfig.maxReturnDataBytes must be an integer from 0 to ${MAX_RETURN_DATA_BYTES}`,
       )
     }
     config.maxReturnDataBytes = input.maxReturnDataBytes
