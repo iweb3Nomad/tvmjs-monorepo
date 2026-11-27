@@ -28,7 +28,7 @@ export function adaptiveEnergyAverage(
   // Java converts both inputs before applying decay, even when previous expires.
   let oldAverage = average(previous)
   const newAverage = average(blockUsage)
-  if (lastSlot !== nowSlot) {
+  if (nowSlot > lastSlot) {
     const end = BigInt.asIntN(64, lastSlot + AVERAGE_WINDOW)
     oldAverage =
       end > nowSlot

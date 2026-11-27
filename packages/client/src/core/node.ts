@@ -135,14 +135,8 @@ function buildBlock(
     { common, params: mergedParams(paramsBlock, params), skipConsensusFormatValidation: true },
   )
 }
-/** free-bandwidth recovery window (chain constant, 24h) */
-const BANDWIDTH_WINDOW_MS = 86_400_000
 /** block cadence: the slot usage bookkeeping counts in, and what converts lock periods stated in blocks to time */
 const BLOCK_INTERVAL_MS = 3_000
-/** the window counted in block slots, the unit usage bookkeeping runs in */
-const USAGE_WINDOW_SLOTS = BANDWIDTH_WINDOW_MS / BLOCK_INTERVAL_MS
-/** fixed-point scale of the per-slot average a ledger is kept as */
-const USAGE_PRECISION = 1_000_000
 
 /**
  * A usage ledger read or charged at `nowMs`. The ledger is kept as a per-slot
@@ -153,16 +147,13 @@ const USAGE_PRECISION = 1_000_000
  * precision)`. The ceil/round/floor steps are what the chain's arithmetic
  * does, so the integers that come out match it exactly.
  */
-export function windowedUsage(held: number, lastMs: number, nowMs: number, bytes: number): number {
-  const window = USAGE_WINDOW_SLOTS
-  const slotOf = (ms: number): number => Math.floor(ms / BLOCK_INTERVAL_MS)
-  let average = Math.ceil((held * USAGE_PRECISION) / window)
-  const delta = slotOf(nowMs) - slotOf(lastMs)
-  if (delta > 0) {
-    average = delta < window ? Math.round((average * (window - delta)) / window) : 0
-  }
-  average += Math.ceil((bytes * USAGE_PRECISION) / window)
-  return Math.floor((average * window) / USAGE_PRECISION)
+export function windowedUsage(
+  held: ResourceAmount,
+  lastMs: number,
+  nowMs: number,
+  bytes: ResourceAmount,
+): ResourceAmount {
+  return increaseFixedResource({ usage: held, lastMs }, bytes, nowMs, false)
 }
 
 export interface ContractMeta {
@@ -1180,7 +1171,12 @@ export class NodeCore {
       BigInt(params.adaptiveResourceLimitMultiplier),
       hardened,
     )
-    this.putAdaptiveEnergy({ ...previous, averageUsage, averageSlot: slot, currentLimit })
+    this.putAdaptiveEnergy({
+      ...previous,
+      averageUsage,
+      averageSlot: slot > previous.averageSlot ? slot : previous.averageSlot,
+      currentLimit,
+    })
   }
 
   /**
@@ -1222,16 +1218,6 @@ export class NodeCore {
     if (!this.blockHashHistory.installed) return
     const key = setLengthLeft(bigIntToBytes(parent.number % HISTORY_SERVE_WINDOW), 32)
     await this.stateManager.putStorage(address, key, hexToBytes(`0x${parent.blockID}`))
-    // Keep the development storage index in the same block journal as the write.
-    const accountKey = addressKey(address)
-    const slots = this.storageSlots.get(accountKey)
-    const slotKey = bytesToHex(key)
-    const previous = slots?.get(slotKey)
-    this.recordUndo(() => {
-      if (slots === undefined) this.storageSlots.delete(accountKey)
-      else if (previous === undefined) slots.delete(slotKey)
-      else slots.set(slotKey, previous)
-    })
     this.noteStorageSlot(address, key)
   }
 
@@ -1387,15 +1373,16 @@ export class NodeCore {
     if (deploying) {
       await trial.stateManager.setStateRoot(execution.stateRoot)
     }
-    const capture = this.captureInternalCalls(trial.tvm, (address, slot) =>
-      this.noteStorageSlot(address, slot),
-    )
+    const capture = this.captureInternalCalls(trial.tvm, true)
     let execResult: ExecResult
     let createdAddress: Address | undefined
     try {
       ;({ execResult, createdAddress } = await executeTransaction(trial, execution))
       if (deploying && execResult.exceptionError === undefined) {
         await this.stateManager.adoptState(trial.stateManager as MerkleStateManager)
+      }
+      if (execResult.exceptionError === undefined) {
+        for (const { address, slot } of capture.slots) this.noteStorageSlot(address, slot)
       }
     } finally {
       capture.detach()
@@ -1512,19 +1499,23 @@ export class NodeCore {
   /**
    * Record internal message frames (depth > 0) while a runCall is in flight.
    * Frames pair before/after events LIFO; -1 marks the top-level frame.
-   * `noteSlot` takes every slot an SSTORE names, so a run whose state is thrown
-   * away passes a sink that keeps nothing.
+   * With storage tracking enabled, each frame rolls back the slots it introduced on failure.
    */
   private captureInternalCalls(
     tvm: NodeCore['vm']['tvm'],
-    noteSlot: (address: Address, slot: Uint8Array) => void,
+    trackStorage = false,
   ): {
     internalTxs: InternalCall[]
+    slots: { address: Address; slot: Uint8Array; key: string }[]
     detach: () => void
   } {
     const internalTxs: InternalCall[] = []
     const frames: number[] = []
+    const slots: { address: Address; slot: Uint8Array; key: string }[] = []
+    const seenSlots = new Set<string>()
+    const slotCheckpoints: number[] = []
     const onBeforeMessage = (message: Message): void => {
+      if (trackStorage) slotCheckpoints.push(slots.length)
       if (message.depth === 0) {
         frames.push(-1)
         return
@@ -1551,6 +1542,12 @@ export class NodeCore {
       execResult: { exceptionError?: unknown }
       createdAddress?: Address
     }): void => {
+      if (trackStorage) {
+        const start = slotCheckpoints.pop()!
+        if (frameResult.execResult.exceptionError !== undefined) {
+          while (slots.length > start) seenSlots.delete(slots.pop()!.key)
+        }
+      }
       const index = frames.pop()
       if (index === undefined || index < 0) return
       const call = internalTxs[index]
@@ -1568,9 +1565,17 @@ export class NodeCore {
      * still the contract's.
      */
     const onStep = (step: InterpreterStep): void => {
-      if (step.opcode.name === 'SSTORE' && step.stack.length > 0) {
+      if (trackStorage && step.opcode.name === 'SSTORE' && step.stack.length > 0) {
         const slot = step.stack[step.stack.length - 1] ?? 0n
-        noteSlot(step.address, hexToBytes(`0x${slot.toString(16).padStart(64, '0')}`))
+        const key = `${step.address}:${slot}`
+        if (!seenSlots.has(key)) {
+          seenSlots.add(key)
+          slots.push({
+            key,
+            address: step.address,
+            slot: hexToBytes(`0x${slot.toString(16).padStart(64, '0')}`),
+          })
+        }
         return
       }
       if (step.opcode.name !== 'SELFDESTRUCT' || step.stack.length === 0) return
@@ -1596,6 +1601,7 @@ export class NodeCore {
     tvm.events?.on('step', onStep)
     return {
       internalTxs,
+      slots,
       detach: () => {
         tvm.events?.off('beforeMessage', onBeforeMessage)
         tvm.events?.off('afterMessage', onAfterMessage)
@@ -1617,7 +1623,7 @@ export class NodeCore {
       params.tokenId !== undefined && params.tokenId > 0n
         ? { tokenId: params.tokenId, tokenValue: params.tokenValue ?? 0n }
         : {}
-    const capture = this.captureInternalCalls(vmCopy.tvm, () => {})
+    const capture = this.captureInternalCalls(vmCopy.tvm)
     let execResult: ExecResult
     try {
       const result = await vmCopy.tvm.runCall({
@@ -1751,9 +1757,7 @@ export class NodeCore {
   }
 
   /**
-   * The slots an address has been written at. A rollback leaves its entries
-   * behind; `storageEntries` reads each one back through the trie and keeps
-   * the ones still holding a value.
+   * Index committed storage writes alongside the block journal.
    */
   noteStorageSlot(address: Address, slot: Uint8Array): void {
     const key = addressKey(address)
@@ -1761,8 +1765,12 @@ export class NodeCore {
     if (slots === undefined) {
       slots = new Map()
       this.storageSlots.set(key, slots)
+      this.recordUndo(() => this.storageSlots.delete(key))
     }
-    slots.set(bytesToHex(slot), slot)
+    const slotKey = bytesToHex(slot)
+    if (slots.has(slotKey)) return
+    slots.set(slotKey, slot)
+    this.recordUndo(() => slots.delete(slotKey))
   }
 
   /**
@@ -2800,7 +2808,7 @@ export class NodeCore {
         ),
       )
     }
-    return windowedUsage(Number(usage), entry.lastMs, this.resourceTimeMs(), 0)
+    return windowedUsage(usage, entry.lastMs, this.resourceTimeMs(), 0)
   }
 
   private fixedUsage(
@@ -2955,7 +2963,7 @@ export class NodeCore {
             now,
             bytes,
           ),
-          lastMs: now,
+          lastMs: Math.max(holderLedger?.lastMs ?? now, now),
         },
       }
     const priorUsage = meta.publicFreeAssetNetUsage
@@ -2965,7 +2973,7 @@ export class NodeCore {
       meta.publicLatestFreeNetTime = priorTime
     })
     meta.publicFreeAssetNetUsage = this.fixedUsage(publicUsed, now, now, bytes)
-    meta.publicLatestFreeNetTime = now
+    meta.publicLatestFreeNetTime = Math.max(priorTime, now)
     return true
   }
 
@@ -3025,14 +3033,9 @@ export class NodeCore {
       return true
     }
     const ledger = this.accounts.get(addressKey(address))?.stakedNet
-    const now = this.resourceTimeMs()
+    const now = Math.max(ledger?.lastMs ?? 0, this.resourceTimeMs())
     this.recordFor(address).stakedNet = {
-      usedBytes: windowedUsage(
-        Number(ledger?.usedBytes ?? 0),
-        ledger?.lastMs ?? now,
-        now,
-        Number(bytes),
-      ),
+      usedBytes: windowedUsage(ledger?.usedBytes ?? 0, ledger?.lastMs ?? now, now, bytes),
       lastMs: now,
     }
     return true
@@ -3049,8 +3052,8 @@ export class NodeCore {
       this.putResourceState(address, 'ENERGY', this.increasedResource(address, 'ENERGY', units))
     } else
       this.recordFor(address).energyLedger = {
-        used: windowedUsage(Number(ledger?.used ?? 0), ledger?.lastMs ?? now, now, Number(units)),
-        lastMs: now,
+        used: windowedUsage(ledger?.used ?? 0, ledger?.lastMs ?? now, now, units),
+        lastMs: Math.max(ledger?.lastMs ?? now, now),
       }
     // Billing stamps both resource contributors, including a zero staked share.
     this.addBlockEnergyUsage(units)
@@ -3083,7 +3086,7 @@ export class NodeCore {
       const now = this.resourceTimeMs()
       this.recordFor(address).bandwidth = {
         usedBytes: this.fixedUsage(ledger?.usedBytes ?? 0, ledger?.lastMs ?? now, now, bytes),
-        lastMs: now,
+        lastMs: Math.max(ledger?.lastMs ?? now, now),
       }
       const previous = this.publicBandwidth
       this.recordUndo(() => {
@@ -3091,7 +3094,7 @@ export class NodeCore {
       })
       this.publicBandwidth = {
         usedBytes: this.fixedUsage(publicUsed, now, now, bytes),
-        lastMs: now,
+        lastMs: Math.max(previous.lastMs, now),
       }
       return { source: 'free' }
     }

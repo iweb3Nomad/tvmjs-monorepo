@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 
+import { TronPrecompileDecodeError } from '@tvmjs/tvm'
 import { bytesToHex } from '@tvmjs/util'
 
 import { toTronHex } from '../dialect/tron/address.ts'
@@ -193,9 +194,11 @@ interface ActiveFrame {
   lastPreGasMemoryWords: bigint
   lastStep?: StepSnapshot
   lastDirectChild?: ChildOutcome
+  fatalChild?: RecordedFailure
 }
 
 interface RecordedFailure {
+  abortsCaller?: boolean
   callIndex?: number
   depth: number
   code: string
@@ -210,6 +213,19 @@ interface RecordedFailure {
 }
 
 const DEFAULT_MAX_CALL_FRAMES = 256
+const messageOpcodes = new Set([
+  'CALL',
+  'CALLCODE',
+  'DELEGATECALL',
+  'STATICCALL',
+  'CALLTOKEN',
+  'CREATE',
+  'CREATE2',
+  'EXTCALL',
+  'EXTDELEGATECALL',
+  'EXTSTATICCALL',
+  'EOFCREATE',
+])
 const DEFAULT_MAX_RETURN_DATA_BYTES = 4096
 const MAX_INTERNAL_FAILURES = 64
 
@@ -598,9 +614,9 @@ function updateChildTaint(
     child.taintedSlots.clear()
     return
   }
-  // Conservatively clear stack slots above the lowest possible consumed depth.
+  // Outputs from unmodelled operations do not inherit the child's flag.
   for (const idx of child.taintedSlots) {
-    if (idx >= Math.max(0, len - 4)) {
+    if (idx >= len - (step.stackInputs ?? 4)) {
       child.taintedSlots.delete(idx)
     }
   }
@@ -689,6 +705,7 @@ export class DiagnosticTracer {
   }
 
   readonly onBeforeMessage = (message: Message): void => {
+    this.checkDeadline()
     const parent = this.activeStack[this.activeStack.length - 1]
     const depth = message.depth + 1
     if (depth > this.maxDepth) this.maxDepth = depth
@@ -756,10 +773,14 @@ export class DiagnosticTracer {
     this.lastAbortedFrame = frame
   }
 
-  readonly onStep = (step: StepSummary): void => {
+  private checkDeadline(): void {
     if (Date.now() > this.deadline) {
       throw new Error('trace execution timeout')
     }
+  }
+
+  readonly onStep = (step: StepSummary): void => {
+    this.checkDeadline()
     this.steps++
     const memBytes = step.memoryWordCount * 32n
     if (memBytes > this.peakMemoryBytes) {
@@ -778,7 +799,10 @@ export class DiagnosticTracer {
         ...(step.memOffset === undefined ? {} : { memOffset: step.memOffset }),
         ...(step.memLength === undefined ? {} : { memLength: step.memLength }),
       }
-      if (frame.lastDirectChild !== undefined) {
+      // A short-circuited call has no child events to replace the previous outcome.
+      if (messageOpcodes.has(step.opcode.name)) {
+        frame.lastDirectChild = undefined
+      } else if (frame.lastDirectChild !== undefined) {
         updateChildTaint(frame.lastDirectChild, step, this.reserveTailPc)
       }
     }
@@ -807,6 +831,7 @@ export class DiagnosticTracer {
   }
 
   readonly onAfterMessage = (result: TVMResult): void => {
+    this.checkDeadline()
     // Finalize all aborted frames together so the deepest frame remains the error location.
     if (result.execResult.exceptionError?.error === 'CPU timeout') return
     const frame = this.activeStack.pop()
@@ -869,17 +894,20 @@ export class DiagnosticTracer {
         execResult.returnValue,
         this.maxReturnDataBytes,
       )
-      const propagatedRoot = isPropagatedFailure(
-        classified.code,
-        returnFingerprint,
-        execResult.runState,
-        frame.lastDirectChild,
-        this.vm,
-      )
-        ? frame.lastDirectChild!.rootCause
-        : undefined
+      const propagatedRoot =
+        frame.fatalChild ??
+        (isPropagatedFailure(
+          classified.code,
+          returnFingerprint,
+          execResult.runState,
+          frame.lastDirectChild,
+          this.vm,
+        )
+          ? frame.lastDirectChild!.rootCause
+          : undefined)
 
       const recorded: RecordedFailure = {
+        abortsCaller: err instanceof TronPrecompileDecodeError,
         callIndex: frame.callIndex,
         depth: frame.depth,
         code: classified.code,
@@ -902,8 +930,10 @@ export class DiagnosticTracer {
       }
 
       if (parent !== undefined) {
+        if (recorded.abortsCaller) parent.fatalChild = recorded
         const copiedRanges: MemoryRange[] = []
         if (
+          classified.code === 'REVERT' &&
           parent.lastStep !== undefined &&
           parent.lastStep.memOffset !== undefined &&
           parent.lastStep.memLength !== undefined &&
@@ -977,21 +1007,14 @@ export class DiagnosticTracer {
     let pc = frame.lastStep?.pc
     let opcode = frame.lastStep?.opcode
 
-    if (runState !== undefined && frame.lastStep === undefined && runState.code.length > 0) {
+    if (runState?.exceptionPC !== undefined) {
+      pc = runState.exceptionPC
+      opcode = opcodeNameOf(this.vm, runState.opCode) ?? 'INVALID'
+    } else if (runState !== undefined && frame.lastStep === undefined && runState.code.length > 0) {
       if (runState.programCounter < runState.code.length) {
         pc = runState.programCounter
         opcode = opcodeNameOf(this.vm, runState.opCode)
       }
-    } else if (
-      runState !== undefined &&
-      frame.lastStep !== undefined &&
-      runState.programCounter < runState.code.length &&
-      runState.opCode !== frame.lastStep.opcodeCode &&
-      runState.programCounter > frame.lastStep.pc
-    ) {
-      // Dynamic gas handler threw before emitting `step` for the current opcode.
-      pc = runState.programCounter
-      opcode = opcodeNameOf(this.vm, runState.opCode)
     }
 
     return {
@@ -1019,6 +1042,7 @@ export class DiagnosticTracer {
   }
 
   finalize(record: TronTxRecord, execResult: ExecResult): TransactionDiagnosticTrace {
+    this.checkDeadline()
     const execution = record.execution!
     const totalUsed = execResult.executionGasUsed
     const energyLimit = execution.gasLimit
@@ -1171,9 +1195,8 @@ export class DiagnosticTracer {
       const isPropagated =
         propagatedSource !== undefined &&
         (item === propagatedSource || item.propagatedRoot === propagatedSource)
-      const scope: DiagnosticFailure['scope'] = isPropagated
-        ? 'propagated_internal_call'
-        : 'caught_internal_call'
+      const scope: DiagnosticFailure['scope'] =
+        isPropagated || item.abortsCaller ? 'propagated_internal_call' : 'caught_internal_call'
       internalFailures.push({
         code: item.code,
         category: item.category,

@@ -299,7 +299,12 @@ async function traceTransaction(
   const checkpoints: (typeof touched)[] = []
   const currentStorageCache = new Map<string, Record<string, string>>()
 
+  const checkDeadline = () => {
+    if (Date.now() > deadline) throw new Error('trace execution timeout')
+  }
   const beforeMessage = () => {
+    checkDeadline()
+    if (disableStorage || stepCount >= maxSteps) return
     let bytes = 128 + touched.size * 192
     for (const slots of touched.values()) bytes += slots.size * 192
     budget.reserve(bytes)
@@ -307,6 +312,8 @@ async function traceTransaction(
     currentStorageCache.clear()
   }
   const afterMessage = (result: TVMResult) => {
+    checkDeadline()
+    if (disableStorage || stepCount >= maxSteps) return
     const previous = checkpoints.pop()!
     if (result.execResult.exceptionError !== undefined) touched = previous
     currentStorageCache.clear()
@@ -320,9 +327,7 @@ async function traceTransaction(
   // This check continues executing on every step even after the structLogs limit is exceeded.
   const guardStep = (step: InterpreterStep) => {
     if (captureError !== undefined) throw captureError
-    if (Date.now() > deadline) {
-      throw new Error('trace execution timeout')
-    }
+    checkDeadline()
     if (stepCount >= maxSteps) return
     budget.step(
       disableMemory ? 0 : step.memory.length,
@@ -413,6 +418,7 @@ async function traceTransaction(
   events?.on('step', captureListener)
   try {
     const { execResult } = await executeTransaction(vmCopy, execution)
+    checkDeadline()
     if (captureError !== undefined) throw captureError
     budget.reserve(execResult.returnValue.length * 4)
     return {

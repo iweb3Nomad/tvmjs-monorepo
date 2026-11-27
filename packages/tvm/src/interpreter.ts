@@ -56,6 +56,18 @@ import type {
 } from './types.ts'
 
 const debugGas = debugDefault('tvm:gas')
+// Legacy and TRON opcodes whose names or stack effects differ from the EOF table.
+const legacyStackInputs: Readonly<Record<string, number>> = {
+  CODESIZE: 0,
+  DIFFICULTY: 0,
+  PC: 0,
+  GAS: 0,
+  BLOBBASEFEE: 0,
+  CALLTOKENVALUE: 0,
+  CALLTOKENID: 0,
+  TOKENBALANCE: 2,
+  ISCONTRACT: 1,
+}
 const TRON_ADDRESS_PREFIX_WORD = 0x41n << 160n
 
 export interface InterpreterOpts {
@@ -109,6 +121,8 @@ export interface Env {
 
 export interface RunState {
   programCounter: number
+  /** Start of the instruction which raised the execution error, including during gas calculation. */
+  exceptionPC?: number
   opCode: number
   memory: Memory
   memoryWordCount: bigint
@@ -366,6 +380,7 @@ export class Interpreter {
           }
           // STOP is not an exception
           if (e.error !== TVMError.errorMessages.STOP) {
+            this._runState.exceptionPC = programCounter
             err =
               e instanceof TronPrecompileDecodeError
                 ? new TVMError(TVMError.errorMessages.UNKNOWN)
@@ -685,6 +700,10 @@ export class Interpreter {
       codeAddress: this._env.codeAddress,
       memoryWordCount: memorySize,
       stackLength: stack.length,
+      stackInputs:
+        stackDelta[code]?.name === opcodeInfo.fullName
+          ? stackDelta[code].inputs
+          : legacyStackInputs[opcodeInfo.fullName],
       ...(jumpTarget === undefined ? {} : { jumpTarget }),
       ...(memOffset === undefined ? {} : { memOffset }),
       ...(memLength === undefined ? {} : { memLength }),

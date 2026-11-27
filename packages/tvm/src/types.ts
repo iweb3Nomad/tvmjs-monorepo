@@ -186,6 +186,8 @@ export interface StepSummary {
   codeAddress: Address
   memoryWordCount: bigint
   stackLength: number
+  /** Number of consumed operands when known for this opcode. */
+  stackInputs?: number
   /** Destination PC when opcode is JUMPI (0x57). */
   jumpTarget?: bigint
   /** Memory offset/length operands for REVERT, return-data copy, or memory-write opcodes. */

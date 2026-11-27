@@ -218,7 +218,7 @@ describe('canonical transaction wire data', () => {
     )
   }
 
-  it('rejects a wide envelope from broadcasthex before accepting its rounded representation', async () => {
+  it('keeps the exact signed int64 timestamp through broadcasthex and mining', async () => {
     const node = await TronNode.create()
     const provider = new TronProvider(node)
     const [key, peer] = (await node.admin.accounts()).privateKeys
@@ -231,15 +231,25 @@ describe('canonical transaction wire data', () => {
       },
     })
     if ('Error' in tx) throw new Error(tx.Error)
-    const packet = signedPacket(key, tx as unknown as SignedTronTx, (raw) =>
-      raw.setTimestamp('9007199254740993'),
-    )
-    const result = (await provider.request({
+    const raw = transactionToPb(tx as unknown as SignedTronTx).getRawData()
+    raw.setTimestamp(0)
+    // A generated JS setter rounds 2^53 + 1. Append timestamp as an exact protobuf varint.
+    const rawBytes = concatBytes(raw.serializeBinary(), hexToBytes('0x708180808080808010'))
+    const id = utils.ethersUtils.sha256(rawBytes).slice(2)
+    const signature = utils.crypto.signTransaction(key, { txID: id }).signature![0]
+    const wire = concatBytes(field(1, rawBytes), field(2, hexToBytes(`0x${signature}`)))
+    const result = await provider.request({
       method: 'wallet/broadcasthex',
-      params: { transaction: packet.wireHex },
-    })) as { result: boolean; code: string }
-    assert.strictEqual(result.result, false)
-    assert.strictEqual(result.code, 'CONTRACT_VALIDATE_ERROR')
+      params: { transaction: bytesToHex(wire) },
+    })
+    assert.isTrue(result.result, result.message)
+    assert.strictEqual(result.txid, id)
+    assert.include(result.transaction!, '"timestamp":9007199254740993')
+    const stored = await provider.request({
+      method: 'wallet/gettransactionbyid',
+      params: { value: id },
+    })
+    assert.strictEqual(stored.raw_data_hex, bytesToHex(rawBytes).slice(2))
   })
 
   for (const method of ['wallet/getsignweight', 'wallet/getapprovedlist'] as const) {

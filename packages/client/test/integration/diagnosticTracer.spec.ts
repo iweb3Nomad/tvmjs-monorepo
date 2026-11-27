@@ -7,8 +7,9 @@ import {
   setLengthRight,
 } from '@tvmjs/util'
 import { TronWeb, utils } from 'tronweb'
-import { assert, afterEach, beforeEach, describe, it, vi } from 'vitest'
+import { assert, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { nodeCore } from '../../src/core/nodeAccess.ts'
 import * as diagnosticErrors from '../../src/development/diagnosticErrors.ts'
 import {
   DIAGNOSTIC_SCHEMA_VERSION,
@@ -62,10 +63,10 @@ function encodePanicHex(code: bigint): string {
 }
 
 /** Build parent bytecode calling `targetHex` (41-prefixed or 20-byte) via CALL(gas=0xffff). */
-function callChildCode(targetHex: string, afterCallHex: string): string {
+function callChildCode(targetHex: string, afterCallHex: string, value = 0): string {
   const evmHex = targetHex.replace(/^0x/, '').slice(-40)
   // CALL(gas=0xffff, addr, value=0, argsOffset=0, argsLength=0, retOffset=0, retLength=0)
-  return `6000600060006000600073${evmHex}61fffff1${afterCallHex}`
+  return `6000600060006000${pushBytes(value.toString(16).padStart(2, '0'))}73${evmHex}61fffff1${afterCallHex}`
 }
 
 describe('debug_traceTransaction diagnostic tracer', () => {
@@ -319,6 +320,23 @@ describe('debug_traceTransaction diagnostic tracer', () => {
     assert.strictEqual(propDiag.calls[2].to, childFail)
     assert.strictEqual(propDiag.calls[2].status, 'FAILED')
 
+    // Read and discard the return size; branch on the original CALL flag.
+    const savedFlag = await runContract(callChildCode(childFail, '3d5015602a57005b60006000fd'))
+    const savedDiag = await node.debug.traceTransaction(savedFlag.txid, { tracer: 'diagnostic' })
+    assert.strictEqual(savedDiag.failure?.scope, 'propagated_internal_call')
+
+    const emptyCaller = TronWeb.address.toHex(
+      utils.accounts.generateAccount().address.base58,
+    ) as string
+    const secondCall = callChildCode(childOk, '5060006000fd', 1)
+    const shortCircuit = await runContract(callChildCode(childFail, `15602857005b${secondCall}`), {
+      target: emptyCaller,
+    })
+    const shortDiag = await node.debug.traceTransaction(shortCircuit.txid, { tracer: 'diagnostic' })
+    assert.lengthOf(shortDiag.calls, 2)
+    assert.strictEqual(shortDiag.failure?.scope, 'transaction')
+    assert.strictEqual(shortDiag.internalFailures[0]?.scope, 'caught_internal_call')
+
     // Case E: Parent discards CALL result (POP) and unconditionally executes empty REVERT:
     // whether the child succeeded or failed, failure attribution stays at top-level depth 1.
     const directOkTx = await runContract(callChildCode(childOk, '5060006000fd'))
@@ -520,6 +538,57 @@ describe('debug_traceTransaction diagnostic tracer', () => {
       BigInt(diag.energy.execution) + BigInt(diag.energy.memory) + BigInt(diag.energy.precompile),
       BigInt(diag.energy.used),
     )
+  })
+
+  it('reports the second SSTORE PC when its dynamic gas calculation fails', async () => {
+    const tx = await runContract('600160005555')
+    const diagnostic = await node.debug.traceTransaction(tx.txid, { tracer: 'diagnostic' })
+    assert.strictEqual(diagnostic.failure?.location.opcode, 'SSTORE')
+    assert.strictEqual(diagnostic.failure?.location.pc, 5)
+  })
+
+  it.each(['structLogger', 'diagnostic'] as const)(
+    'checks the deadline after a step-free precompile (%s)',
+    async (tracer) => {
+      const identity = '41' + '04'.padStart(40, '0')
+      const tx = await runContract('00', { target: identity })
+      const vm = nodeCore(node).vm
+      const originalCopy = vm.shallowCopy.bind(vm)
+      let now = Date.now()
+      let steps = 0
+      const clock = vi.spyOn(Date, 'now').mockImplementation(() => now)
+      const copy = vi.spyOn(vm, 'shallowCopy').mockImplementationOnce(async (...args) => {
+        const replica = await originalCopy(...args)
+        replica.tvm.events!.on('stepSummary', () => {
+          steps++
+        })
+        replica.tvm.events!.on('afterMessage', () => {
+          now += 100
+        })
+        return replica
+      })
+      try {
+        await expect(node.debug.traceTransaction(tx.txid, { tracer, timeout: 10 })).rejects.toThrow(
+          /trace execution timeout/,
+        )
+        assert.strictEqual(steps, 0)
+      } finally {
+        copy.mockRestore()
+        clock.mockRestore()
+      }
+    },
+  )
+
+  it('publishes only storage slots retained by the transaction and its child frames', async () => {
+    const child = TronWeb.address.toHex(utils.accounts.generateAccount().address.base58) as string
+    await node.tre.setAccountCode(child, '600160005560006000fd')
+    const core = nodeCore(node)
+    const before = structuredClone(core.storageSlots)
+    await runContract(callChildCode(child, '50600260015560006000fd'))
+    assert.deepEqual(core.storageSlots, before)
+    await runContract(callChildCode(child, '50600260015500'))
+    assert.isFalse(core.storageSlots.has(child.slice(2).toLowerCase()))
+    assert.strictEqual(core.storageSlots.get(receiver.slice(2).toLowerCase())?.size, 1)
   })
 
   it('diagnoses OUT_OF_ENERGY, BAD_JUMP_DESTINATION, ILLEGAL_OPERATION, STACK_TOO_SMALL, STATIC_STATE_CHANGE, and OUT_OF_TIME', async () => {

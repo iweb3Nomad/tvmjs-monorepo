@@ -2,7 +2,7 @@ import { hexToBytes } from '@tvmjs/util'
 import { utils } from 'tronweb'
 
 import { boolParam } from '../address.ts'
-import { packEnvelope, packTransaction } from './pack.ts'
+import { packTransaction } from './pack.ts'
 import { TransactionEncodingError } from './types.ts'
 
 import type { SignedTronTx } from './types.ts'
@@ -143,6 +143,10 @@ export function boundContractName(tx: SignedTronTx): Uint8Array | undefined {
 
 export function hasBoundRawData(tx: SignedTronTx): boolean {
   return decodedRawData.has(tx)
+}
+
+export function transactionRawBytes(tx: SignedTronTx): Uint8Array {
+  return decodedRawData.get(tx)?.slice() ?? transactionToPb(tx).getRawData().serializeBinary()
 }
 
 function safeNumber(value: unknown): number | undefined {
@@ -410,9 +414,9 @@ function encodeLocally(tx: SignedTronTx): TransactionPb {
   raw.addContract(contractPb)
   raw.setRefBlockBytes(rawBytes(tx.raw_data.ref_block_bytes))
   raw.setRefBlockHash(rawBytes(tx.raw_data.ref_block_hash))
-  if (tx.raw_data.expiration) raw.setExpiration(tx.raw_data.expiration)
-  if (tx.raw_data.timestamp) raw.setTimestamp(tx.raw_data.timestamp)
-  if (tx.raw_data.fee_limit) raw.setFeeLimit(tx.raw_data.fee_limit)
+  if (tx.raw_data.expiration) raw.setExpiration(Number(tx.raw_data.expiration))
+  if (tx.raw_data.timestamp) raw.setTimestamp(Number(tx.raw_data.timestamp))
+  if (tx.raw_data.fee_limit) raw.setFeeLimit(Number(tx.raw_data.fee_limit))
   if (tx.raw_data.data) raw.setData(hexToBytes(`0x${tx.raw_data.data}`))
 
   const transaction = new proto.Transaction()
@@ -430,9 +434,9 @@ function encodeEnvelope(tx: SignedTronTx): TransactionPb {
   const raw = new proto.Transaction.raw()
   raw.setRefBlockBytes(rawBytes(tx.raw_data.ref_block_bytes))
   raw.setRefBlockHash(rawBytes(tx.raw_data.ref_block_hash))
-  if (tx.raw_data.expiration) raw.setExpiration(tx.raw_data.expiration)
-  if (tx.raw_data.timestamp) raw.setTimestamp(tx.raw_data.timestamp)
-  if (tx.raw_data.fee_limit) raw.setFeeLimit(tx.raw_data.fee_limit)
+  if (tx.raw_data.expiration) raw.setExpiration(Number(tx.raw_data.expiration))
+  if (tx.raw_data.timestamp) raw.setTimestamp(Number(tx.raw_data.timestamp))
+  if (tx.raw_data.fee_limit) raw.setFeeLimit(Number(tx.raw_data.fee_limit))
   if (tx.raw_data.data) raw.setData(hexToBytes(`0x${tx.raw_data.data}`))
   const transaction = new proto.Transaction()
   transaction.setRawData(raw)
@@ -459,7 +463,6 @@ function int64AsText(value: unknown): unknown {
 export function transactionToPb(tx: SignedTronTx): TransactionPb {
   const rawData = decodedRawData.get(tx)
   if (rawData !== undefined) {
-    packEnvelope(structuredClone(tx))
     const transaction = new (protoRegistry().Transaction)()
     transaction.setRawData(protoRegistry().Transaction.raw.deserializeBinary(rawData))
     return transaction
@@ -488,7 +491,7 @@ export function transactionToPb(tx: SignedTronTx): TransactionPb {
  */
 export function transactionId(tx: SignedTronTx): string {
   try {
-    return utils.ethersUtils.sha256(transactionToPb(tx).getRawData().serializeBinary()).slice(2)
+    return utils.ethersUtils.sha256(transactionRawBytes(tx)).slice(2)
   } catch {
     // raw_data that will not encode still hashes — as no bytes at all, which
     // is the id an empty message carries

@@ -66,7 +66,7 @@ function windowV2(state: ResourceWindow): bigint {
 }
 
 function elapsed(lastMs: number, nowMs: number): bigint {
-  return BigInt(Math.floor(nowMs / SLOT_MS) - Math.floor(lastMs / SLOT_MS))
+  return BigInt(Math.max(0, Math.floor(nowMs / SLOT_MS) - Math.floor(lastMs / SLOT_MS)))
 }
 
 function decayedAverage(
@@ -122,6 +122,7 @@ export function increaseResource(
   optimized: boolean,
   harden = true,
 ): ResourceState {
+  nowMs = Math.max(state.lastMs, nowMs)
   if (!unfreezeDelay) {
     // BandwidthProcessor/useEnergy first recover to a long, then add usage
     // through a second fixed-point conversion at the current slot.
@@ -196,7 +197,7 @@ export function mergeResourceUsage(
   }
   return {
     usage: compactResource(usage),
-    lastMs: nowMs,
+    lastMs: Math.max(updated.lastMs, receiver.lastMs),
     windowSize: Number(window),
     windowOptimized: optimized,
   }

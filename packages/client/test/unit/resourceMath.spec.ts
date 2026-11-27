@@ -1,4 +1,5 @@
 import { assert, describe, it } from 'vitest'
+import { adaptiveEnergyAverage } from '../../src/core/adaptiveEnergy.ts'
 
 import {
   increaseFixedResource,
@@ -14,6 +15,18 @@ import { INT64_MAX } from '../../src/intBounds.ts'
 // ResourceProcessorHardenTest at java-tron 5c449a18. Not captured Java results.
 describe('P97 resource arithmetic', () => {
   const now = 3_000_000_000
+
+  it('charges in the last known slot when the resource clock moves backwards', () => {
+    const state = { usage: 28_800, lastMs: now }
+    assert.strictEqual(recoverResource(state, now - 3000), 28_800n)
+    for (const delayed of [false, true]) {
+      assert.deepEqual(
+        increaseResource(state, 7, now - 3000, delayed, true),
+        increaseResource(state, 7, now, delayed, true),
+      )
+    }
+    assert.strictEqual(adaptiveEnergyAverage(100n, 2n, 1n, 0n, true), 102n)
+  })
 
   it('applies the P97 switch to both fixed-window conversions without unfreeze delay', () => {
     for (const [usage, added] of [

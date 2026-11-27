@@ -52,11 +52,11 @@ import type {
   RPCError,
   SignWeight,
   SmartContract,
+  StoredTronTransaction,
   TransactionBuildResult,
   TransactionInfo,
   TronAccount,
   TronBlock,
-  TronTransaction,
   WitnessList,
 } from './rpcTypes.ts'
 
@@ -159,9 +159,9 @@ interface BaseRPCMethods {
   'wallet/gettransactionlistfrompending': Entry<EmptyParams, { txId?: string[] }>
   'wallet/gettransactionfrompending': Entry<
     ValueParams & { value: string },
-    Partial<TronTransaction>
+    Partial<StoredTronTransaction>
   >
-  'wallet/gettransactionbyid': Entry<Query<ValueParams>, Partial<TronTransaction>>
+  'wallet/gettransactionbyid': Entry<Query<ValueParams>, Partial<StoredTronTransaction>>
   'wallet/gettransactioninfobyid': Entry<Query<ValueParams>, TransactionInfo>
   'wallet/gettransactionreceiptbyid': Entry<
     Query<ValueParams>,

@@ -4,6 +4,7 @@ import { utils } from 'tronweb'
 
 import { boolParam, parseTronAddress, toBase58, toTronHex } from '../address.ts'
 import { CONTRACT_TYPE } from '../contractTypes.ts'
+import { writeJSON } from '../http.ts'
 import { MAX_RESULT_SIZE_IN_TX } from '../params.ts'
 import { checkSignatureWeight } from '../permission.ts'
 import { hexToUtf8Loose } from './asset.ts'
@@ -42,9 +43,10 @@ import {
   canEncodeLocally,
   hasBoundRawData,
   transactionId,
+  transactionRawBytes,
   transactionToPb,
 } from './encode.ts'
-import { packEnvelope, packTransaction } from './pack.ts'
+import { packTransaction } from './pack.ts'
 import { printTransaction } from './print.ts'
 import { buildInternalTransactions, buildTransactionInfo, contractRetOf } from './receipt.ts'
 import {
@@ -91,11 +93,15 @@ interface TransactionProto {
           serializeBinary(): Uint8Array
           getRefBlockBytes_asU8(): Uint8Array
           getRefBlockNum(): number
+          setRefBlockNum(value: number): void
           getRefBlockHash_asU8(): Uint8Array
           getExpiration(): number
+          setExpiration(value: number): void
           getData_asU8(): Uint8Array
           getTimestamp(): number
+          setTimestamp(value: number): void
           getFeeLimit(): number
+          setFeeLimit(value: number): void
           getScripts_asU8(): Uint8Array
           getAuthsList(): AuthorityProto[]
           clearAuthsList(): void
@@ -237,6 +243,47 @@ function protobufInteger(value: bigint): number | bigint {
     : integer
 }
 
+function varint(value: bigint): Uint8Array {
+  const bytes: number[] = []
+  for (; value >= 128n; value >>= 7n) bytes.push(Number(value & 127n) | 128)
+  bytes.push(Number(value))
+  return Uint8Array.from(bytes)
+}
+
+const envelopeIntegers = [
+  [3, 'ref_block_num', 'getRefBlockNum', 'setRefBlockNum'],
+  [8, 'expiration', 'getExpiration', 'setExpiration'],
+  [14, 'timestamp', 'getTimestamp', 'setTimestamp'],
+  [18, 'fee_limit', 'getFeeLimit', 'setFeeLimit'],
+] as const
+
+type RawProto = NonNullable<
+  ReturnType<ReturnType<TransactionProto['deserializeBinary']>['getRawData']>
+>
+
+function exactEnvelope(raw: RawProto, packet: Uint8Array) {
+  const values: Record<string, bigint> = {}
+  const wide = envelopeIntegers.filter(([, , get]) => !Number.isSafeInteger(raw[get]()))
+  if (wide.length === 0) return { values, bytes: raw.serializeBinary() }
+  const wireRaw = protobufFields(packet).get(1)?.at(-1)
+  if (!(wireRaw instanceof Uint8Array)) throw new Error('missing raw_data')
+  const fields = protobufFields(wireRaw)
+  const replacements = new Map<number, Uint8Array>()
+  for (const [id, name, , set] of wide) {
+    const value = fields.get(id)?.at(-1)
+    if (typeof value !== 'bigint') throw new Error('missing int64')
+    values[name] = BigInt.asIntN(64, value)
+    // Keep the field in its canonical position and keep TronWeb's projection safe to serialize.
+    raw[set](1)
+    replacements.set(id, concatBytes(varint(BigInt(id * 8)), varint(BigInt.asUintN(64, value))))
+  }
+  const parts: Uint8Array[] = []
+  protobufFields(raw.serializeBinary(), (id, _, __, bytes) =>
+    parts.push(replacements.get(id) ?? bytes),
+  )
+  return { values, bytes: concatBytes(...parts) }
+}
+
 function stateInteger(
   value: Record<string, unknown>,
   key: string,
@@ -373,11 +420,13 @@ function protobufTransactionJSON(hex: string): Record<string, unknown> {
   const proto = (globalThis as unknown as { TronWebProto?: { Transaction?: TransactionProto } })
     .TronWebProto?.Transaction
   if (proto === undefined) return {}
-  const decoded = proto.deserializeBinary(hexToBytes(`0x${hex}`))
+  const packet = hexToBytes(`0x${hex}`)
+  const decoded = proto.deserializeBinary(packet)
   const rawPb = decoded.getRawData()
   const signatures = decoded.getSignatureList_asU8().map((entry) => bytesToHex(entry).slice(2))
   const signatureFields = signatures.length > 0 ? { signature: signatures } : {}
   if (rawPb === undefined) return signatureFields
+  const envelope = exactEnvelope(rawPb, packet)
   const raw: Record<string, unknown> = {}
   const bytesField = (value: Uint8Array): string => bytesToHex(value).slice(2)
   const refBlockBytes = rawPb.getRefBlockBytes_asU8()
@@ -413,7 +462,7 @@ function protobufTransactionJSON(hex: string): Record<string, unknown> {
   if (rawPb.getTimestamp() !== 0) raw.timestamp = rawPb.getTimestamp()
   if (rawPb.getFeeLimit() !== 0) raw.fee_limit = rawPb.getFeeLimit()
   return {
-    raw_data: raw,
+    raw_data: Object.assign(raw, envelope.values),
     ...signatureFields,
   }
 }
@@ -426,10 +475,11 @@ function decodeHexTransaction(
   if (proto === undefined) {
     throw new Error('transaction protobuf definitions are unavailable')
   }
-  const decoded = proto.deserializeBinary(hexToBytes(`0x${hex}`))
+  const packet = hexToBytes(`0x${hex}`)
+  const decoded = proto.deserializeBinary(packet)
   const rawPb = decoded.getRawData()
   if (rawPb === undefined) return { txID: EMPTY_TX_ID, validationError: 'No contract!' }
-  const rawBytes = rawPb.serializeBinary()
+  const { bytes: rawBytes, values: exactValues } = exactEnvelope(rawPb, packet)
   const txID = utils.ethersUtils.sha256(rawBytes).slice(2)
   const rawDataHex = bytesToHex(rawBytes).slice(2)
   const contracts = rawPb.getContractList()
@@ -504,6 +554,7 @@ function decodeHexTransaction(
     }
   }
   if (rawPb.getRefBlockNum() !== 0) rawData.ref_block_num = rawPb.getRefBlockNum()
+  Object.assign(rawData, exactValues)
   const scripts = rawPb.getScripts_asU8()
   if (scripts.length > 0) rawData.scripts = bytesToHex(scripts).slice(2)
   if (auths.length > 0) {
@@ -570,7 +621,7 @@ async function broadcastHex(node: NodeCore, params: HandlerParams): Promise<unkn
     message: accepted ? '' : utils.ethersUtils.toUtf8String(`0x${outcome.message ?? ''}`),
     // the echo carries the transaction as protobuf states it: field order by
     // number, an `Any` left packed as its own bytes, defaults omitted
-    transaction: JSON.stringify(hex === '' ? {} : protobufTransactionJSON(hex)),
+    transaction: writeJSON(hex === '' ? {} : protobufTransactionJSON(hex)),
     txid: tx.txID,
   }
 }
@@ -579,6 +630,7 @@ async function broadcastHex(node: NodeCore, params: HandlerParams): Promise<unkn
  *  merkle leaf are computed over */
 function signedTxBytes(tx: SignedTronTx, contractRet?: string): Uint8Array {
   const pb = transactionToPb(tx) as unknown as {
+    clearRawData(): void
     addSignature?: (bytes: Uint8Array) => void
     addRet: (result: unknown) => void
     serializeBinary: () => Uint8Array
@@ -593,7 +645,10 @@ function signedTxBytes(tx: SignedTronTx, contractRet?: string): Uint8Array {
     result.setContractret(proto.Result.contractResult[contractRet])
     pb.addRet(result)
   }
-  return pb.serializeBinary()
+  if (!hasBoundRawData(tx)) return pb.serializeBinary()
+  const raw = transactionRawBytes(tx)
+  pb.clearRawData()
+  return concatBytes(Uint8Array.of(10), varint(BigInt(raw.length)), raw, pb.serializeBinary())
 }
 
 /**
@@ -776,15 +831,16 @@ function prepareTransaction(tx: SignedTronTx): void {
   requireRawData(tx)
   // contracts that do not merge under the request's wire form are dropped
   // before anything reads them; the id below is derived from what survived
-  if (hasBoundRawData(tx)) packEnvelope(tx)
-  else packTransaction(tx, boolParam(tx.visible))
+  if (!hasBoundRawData(tx)) packTransaction(tx, boolParam(tx.visible))
   // `visible` only describes the submitted JSON.  Once the protobuf fields have
   // been packed, every later stage reads its canonical hex representation.
   tx.visible = false
   // a type with an encoder of its own states an int64 whole, so only the ones
   // that go through the bundled encoder are held to what it can state
   const bundled = (tx.raw_data.contract ?? []).some((entry) => !canEncodeLocally(entry?.type ?? ''))
-  const tooWide = bundled ? widestInt(tx.raw_data) : undefined
+  const tooWide = bundled
+    ? widestInt(hasBoundRawData(tx) ? tx.raw_data.contract : tx.raw_data)
+    : undefined
   if (tooWide !== undefined) {
     reject(
       'CONTRACT_VALIDATE_ERROR',
@@ -796,8 +852,7 @@ function prepareTransaction(tx: SignedTronTx): void {
   // signed. Everything downstream keys on the derived id: what the duplicate
   // check consults, what a deployment's address is generated from, and what the
   // block, the receipt and the reply carry.
-  const protobuf = transactionToPb(tx)
-  tx.raw_data_hex = bytesToHex(protobuf.getRawData().serializeBinary()).slice(2)
+  tx.raw_data_hex = bytesToHex(transactionRawBytes(tx)).slice(2)
   tx.txID = transactionId(tx)
   const badSignature = validateSignatureLengths(tx)
   if (badSignature !== undefined) {
@@ -1059,9 +1114,9 @@ async function executeTransaction(
   // an account outright charges it in its own actuator
   if (createsAccount && !result.reverted && contract.type !== 'AccountCreateContract') {
     const feeSun = BigInt(chainParameters.createNewAccountFeeInSystemContract)
-    if (await node.deductBalance(owner, feeSun)) {
-      result.extraFeeSun = (result.extraFeeSun ?? 0n) + feeSun
-    }
+    if (!(await node.deductBalance(owner, feeSun)))
+      reject('CONTRACT_VALIDATE_ERROR', 'Insufficient account creation fee.')
+    result.extraFeeSun = (result.extraFeeSun ?? 0n) + feeSun
   }
 
   // a contract created inside the execution gets its own on-chain record:

@@ -124,6 +124,7 @@ export type {
   TronBlockHeader,
   TronContract,
   TronTransaction,
+  StoredTronTransaction,
   UnfreezeParams,
   ValueParams,
   WalletParams,

@@ -36,11 +36,11 @@ export interface SignedTronTx {
     ref_block_bytes: string
     ref_block_num?: number | bigint
     ref_block_hash: string
-    expiration: number
+    expiration: number | bigint
     auths?: TransactionAuthority[]
     scripts?: string
-    timestamp: number
-    fee_limit?: number
+    timestamp: number | bigint
+    fee_limit?: number | bigint
     /** memo, hex-encoded; charged a flat fee when present */
     data?: string
   }

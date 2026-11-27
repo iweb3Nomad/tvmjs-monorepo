@@ -40,15 +40,25 @@ export type TronContract<C extends ContractName = ContractName> = {
 }[C]
 
 /** Narrow a contract by its type before reading contract-specific payload fields. */
-export interface TronTransaction<C extends ContractName = ContractName>
-  extends Omit<SignedTronTx, 'raw_data'> {
-  raw_data: Omit<SignedTronTx['raw_data'], 'fee_limit' | 'contract'> & {
+export interface TronTransaction<
+  C extends ContractName = ContractName,
+  TTime extends number | bigint = number,
+> extends Omit<SignedTronTx, 'raw_data'> {
+  raw_data: Omit<
+    SignedTronTx['raw_data'],
+    'fee_limit' | 'contract' | 'timestamp' | 'expiration'
+  > & {
+    timestamp: TTime
+    expiration: TTime
     fee_limit?: number | bigint
     contract: TronContract<C>[]
   }
   ret?: { contractRet?: string; ret?: string }[]
   contract_address?: string
 }
+
+/** Binary transactions may carry exact int64 envelope values beyond the JSON builders' range. */
+export type StoredTronTransaction = TronTransaction<ContractName, number | bigint>
 
 export type TransactionBuildResult<C extends ContractName = ContractName> =
   | (C extends 'TransferContract'
@@ -182,14 +192,14 @@ export interface TronBlockHeader {
 export interface TronBlock {
   blockID: string
   block_header: TronBlockHeader
-  transactions: TronTransaction[]
+  transactions: StoredTronTransaction[]
 }
 
 /** A missing block is {}; getblock also omits transactions unless detail:true. */
 export interface BlockResult {
   blockID?: string
   block_header?: TronBlockHeader
-  transactions?: TronTransaction[]
+  transactions?: StoredTronTransaction[]
 }
 
 /** Range endpoints proto-print each block, omitting empty transactions and zero header fields. */
@@ -197,7 +207,7 @@ export interface BlockList {
   block?: {
     blockID?: string
     block_header?: { raw_data?: Partial<TronBlockHeader['raw_data']>; witness_signature?: string }
-    transactions?: TronTransaction[]
+    transactions?: StoredTronTransaction[]
   }[]
 }
 
