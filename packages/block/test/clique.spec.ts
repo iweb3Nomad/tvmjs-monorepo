@@ -19,6 +19,19 @@ import { cliqueCommon } from './helpers.ts'
 describe('[Header]: Clique PoA Functionality', () => {
   const common = cliqueCommon()
 
+  it('validates both sealed formats by default and supports an explicit opt-out', () => {
+    const data = { number: 1, mixHash: new Uint8Array(32).fill(1) }
+    for (const skipConsensusFormatValidation of [undefined, false, true]) {
+      const opts = { common, skipConsensusFormatValidation }
+      const sealHeader = () => createSealedCliqueBlockHeader(data, SIGNER_A.privateKey, opts)
+      const sealBlock = () => createSealedCliqueBlock({ header: data }, SIGNER_A.privateKey, opts)
+      for (const seal of [sealHeader, sealBlock]) {
+        if (skipConsensusFormatValidation) assert.doesNotThrow(seal)
+        else assert.throws(seal, /mixHash must be filled with zeros/)
+      }
+    }
+  })
+
   describe.each([
     { mode: 'default', options: {}, frozen: true },
     { mode: 'enabled', options: { freeze: true }, frozen: true },

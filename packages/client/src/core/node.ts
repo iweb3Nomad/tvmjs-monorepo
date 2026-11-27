@@ -2510,8 +2510,8 @@ export class NodeCore {
     const lockKey = NodeCore.delegationKey(fromKey, toKey, true)
     const locked = this.delegations.get(lockKey)
     if (locked === undefined) return
-    const moveBandwidth = locked.expireBandwidthMs <= nowMs ? locked.bandwidth : 0n
-    const moveEnergy = locked.expireEnergyMs <= nowMs ? locked.energy : 0n
+    const moveBandwidth = locked.expireBandwidthMs < nowMs ? locked.bandwidth : 0n
+    const moveEnergy = locked.expireEnergyMs < nowMs ? locked.energy : 0n
     if (moveBandwidth === 0n && moveEnergy === 0n) return
     const remaining: DelegationEntry = {
       ...locked,

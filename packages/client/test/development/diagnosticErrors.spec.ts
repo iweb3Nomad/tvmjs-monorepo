@@ -91,11 +91,14 @@ describe('diagnostic error decoders', () => {
       hexToBytes('0x08c379a0'),
       setLengthLeft(bigIntToBytes(32n), 32),
       setLengthLeft(bigIntToBytes(2n), 32),
-      setLengthRight(new Uint8Array([0xff, 0xfe]), 32),
+      setLengthRight(new Uint8Array([0x61, 0xff]), 32),
     )
     const fallback = decodeRevertData(malformed)
     expect(fallback.kind).toBe('CustomError')
     expect(fallback.selector).toBe('0x08c379a0')
+    for (const limit of [0, 1, 2]) {
+      expect(decodeRevertData(malformed, limit).kind).toBe('CustomError')
+    }
   })
 
   it('caps captured revert bytes and Error(string) text according to maxReturnDataBytes', () => {

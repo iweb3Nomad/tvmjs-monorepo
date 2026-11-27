@@ -270,7 +270,7 @@ export function registerNodeInfoHandlers(registry: Registry): void {
         { key: 'getTotalNetLimit', value: params.totalNetLimit },
         {
           key: 'getAllowHigherLimitForMaxCpuTimeOfOneTx',
-          value: node.runtime.common.activatedProposals.includes(65) ? 1 : 0,
+          value: node.common.isActivatedProposal(65) ? 1 : 0,
         },
         { key: 'getAllowAssetOptimization', value: 1 },
         { key: 'getAllowNewReward', value: 1 },
@@ -296,7 +296,7 @@ export function registerNodeInfoHandlers(registry: Registry): void {
         { key: 'getProposalExpireTime', value: 259_200_000 },
         {
           key: 'getAllowTvmOsaka',
-          value: node.runtime.common.activatedProposals.includes(96) ? 1 : 0,
+          value: node.common.isActivatedProposal(96) ? 1 : 0,
         },
         { key: 'getAllowTvmPrague', value: node.common.isActivatedProposal(95) ? 1 : 0 },
         {

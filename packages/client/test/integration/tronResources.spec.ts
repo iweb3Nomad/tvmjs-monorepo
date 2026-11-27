@@ -93,6 +93,30 @@ describe('Proposal 97 resource execution', () => {
   })
 
   for (const resource of ['BANDWIDTH', 'ENERGY'] as const) {
+    it(`keeps ${resource} locked through the exact expiry timestamp`, async () => {
+      const { core, owner, receiver } = await fixture()
+      await core.transact(async () => {
+        await core.freezeV2(owner, 3_000_000n, resource)
+        await core.delegateResource(owner, receiver, 1_000_000n, resource, true, 1)
+      })
+      const head = core.head()
+      const currentHead = vi.spyOn(core, 'head')
+      for (const elapsed of [3000, 3001]) {
+        currentHead.mockReturnValue({ ...head, timestampMs: head.timestampMs + elapsed })
+        await core.transact(() =>
+          core.delegateResource(owner, receiver, 1_000_000n, resource, false, 0),
+        )
+        const entries = core.delegationEntriesOf(
+          owner.toString().slice(2),
+          receiver.toString().slice(2),
+        )
+        assert.strictEqual(
+          entries.some((entry) => entry.locked),
+          elapsed === 3000,
+        )
+      }
+    })
+
     it.each([0, 1])(
       `transfers ${resource} usage with its remaining window, optimized=%s`,
       async (optimized) => {

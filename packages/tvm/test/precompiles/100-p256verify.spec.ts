@@ -127,6 +127,12 @@ describe('P256VERIFY precompile', () => {
   })
 
   describe('precompile100', () => {
+    it('returns independent success bytes on each call', () => {
+      const opts = { data: testCases[0].input, gasLimit: 10000n, common, _TVM: tvm }
+      precompile100(opts).returnValue.fill(0)
+      assert.deepEqual(precompile100(opts).returnValue, testCases[0].expectedReturn)
+    })
+
     for (const testCase of testCases) {
       it(`should handle ${testCase.name}`, () => {
         const opts: PrecompileInput = {

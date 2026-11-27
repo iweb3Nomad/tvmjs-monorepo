@@ -1,3 +1,4 @@
+import { isUtf8 } from 'node:buffer'
 import { bytesToBigInt, bytesToHex } from '@tvmjs/util'
 
 import type { TVMError } from '@tvmjs/tvm'
@@ -107,19 +108,14 @@ function tryDecodeErrorString(
     return undefined
   }
   const lengthNumber = Number(length)
-  if (maxReturnDataBytes <= 0) {
-    return { text: '', textTruncated: lengthNumber > 0 }
-  }
   const fullBytes = payload.subarray(start, start + lengthNumber)
+  if (!isUtf8(fullBytes)) return undefined
+  if (maxReturnDataBytes <= 0) return { text: '', textTruncated: lengthNumber > 0 }
   const textTruncated = lengthNumber > maxReturnDataBytes
   const slice = textTruncated ? utf8TrimmedSlice(fullBytes, maxReturnDataBytes) : fullBytes
-  try {
-    return {
-      text: new TextDecoder('utf-8', { fatal: true }).decode(slice),
-      textTruncated,
-    }
-  } catch {
-    return undefined
+  return {
+    text: new TextDecoder().decode(slice),
+    textTruncated,
   }
 }
 

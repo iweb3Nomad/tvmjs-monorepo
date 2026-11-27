@@ -407,7 +407,7 @@ export function createSealedCliqueBlock(
     sealedCliqueBlock.header,
     cliqueSigner,
   )
-  if (opts?.skipConsensusFormatValidation === false) {
+  if (!opts.skipConsensusFormatValidation) {
     // We need to validate the consensus format here since we skipped it when constructing the block
     sealedCliqueBlock.header['_consensusFormatValidation']()
   }
