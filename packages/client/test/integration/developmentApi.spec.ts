@@ -184,6 +184,13 @@ describe('namespaced development APIs', () => {
       else assert.notProperty(pop.storage, secondSlot)
       const store = trace.structLogs.find((step) => step.op === 'SSTORE')!
       assert.deepEqual(store.storage, {})
+      const limit =
+        trace.structLogs.findIndex((step) => step.depth === 2 && step.op === 'SSTORE') + 1
+      assert.isAbove(limit, 0)
+      const limited = await node.debug.traceTransaction((await head()).transactions![0].txID, {
+        limit,
+      })
+      assert.deepEqual(limited, { ...trace, structLogs: trace.structLogs.slice(0, limit) })
     },
   )
 

@@ -195,6 +195,37 @@ describe('Clique: Initialization', () => {
     assert.strictEqual(consensus._cliqueSnapshots.size, 0)
   })
 
+  it('restores genesis signers when reopening after the first consensus batch fails', async () => {
+    const {
+      blocks: [genesisBlock],
+    } = await initWithSigners([SIGNER_A])
+    const emptyChain = new Blockchain()
+    const { db } = emptyChain
+    const open = (consensus: CliqueConsensus) =>
+      createBlockchain({
+        db,
+        common: genesisBlock.common,
+        genesisBlock,
+        consensusDict: { [ConsensusAlgorithm.Clique]: consensus },
+      })
+    const batch = db.batch.bind(db)
+    db.batch = async (ops) => {
+      if (ops.some((op) => op.key === 'CliqueSigners'))
+        throw new Error('genesis consensus batch failed')
+      return batch(ops)
+    }
+    await expect(open(new CliqueConsensus())).rejects.toThrow('genesis consensus batch failed')
+    assert.deepEqual(await emptyChain.dbManager.numberToHash(0n), genesisBlock.hash())
+    assert.isUndefined(await db.get('CliqueSigners'))
+
+    db.batch = batch
+    const consensus = new CliqueConsensus()
+    const reopened = await open(consensus)
+    assert.deepEqual((await reopened.getCanonicalHeadHeader()).hash(), genesisBlock.hash())
+    assert.deepEqual(consensus.cliqueActiveSigners(1n), [SIGNER_A.address])
+    assert.isDefined(await db.get(`CliqueSnapshot:${bytesToHex(genesisBlock.hash())}`))
+  })
+
   it('commits startup replay and migration in one batch and rolls back a failed startup', async () => {
     const { blockchain, blocks } = await initWithSigners([SIGNER_A, SIGNER_B, SIGNER_C])
     await addNextBlock(blockchain, blocks, SIGNER_B, [SIGNER_D, true])

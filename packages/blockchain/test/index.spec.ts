@@ -7,7 +7,7 @@ import {
 import { Common, Hardfork, TronMainnet, TronNile, TronShasta } from '@tvmjs/common'
 import { createLegacyTx } from '@tvmjs/tx'
 import { MapDB, bytesToHex, equalsBytes, hexToBytes, utf8ToBytes } from '@tvmjs/util'
-import { assert, describe, expect, it } from 'vitest'
+import { assert, describe, expect, expectTypeOf, it } from 'vitest'
 
 import { Blockchain, createBlockchain, createBlockchainFromBlocksData } from '../src/index.ts'
 
@@ -22,8 +22,15 @@ import {
 
 import type { Block, BlockOptions } from '@tvmjs/block'
 import { CliqueConsensus } from '../src/consensus/clique.ts'
+import type { BlockchainInterface } from '../src/types.ts'
 
 describe('blockchain test', () => {
+  it('accepts adapters without batch insertion or canonical head reset', () => {
+    expectTypeOf<
+      Omit<BlockchainInterface, 'putBlocks' | 'resetCanonicalHead'>
+    >().toExtend<BlockchainInterface>()
+  })
+
   it('requires an explicit genesis for a TRON execution preset', async () => {
     await expect(createBlockchain()).rejects.toThrow(
       'require an explicit genesisBlock or network genesis metadata',

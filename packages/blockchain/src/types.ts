@@ -54,10 +54,10 @@ export interface BlockchainInterface {
   putBlock(block: Block, lockContext?: unknown): Promise<void>
 
   /** Adds a batch of blocks, optionally using an iterator lock context. */
-  putBlocks(blocks: Block[], lockContext?: unknown): Promise<void>
+  putBlocks?(blocks: Block[], lockContext?: unknown): Promise<void>
 
   /** Resets the canonical head, optionally using an iterator lock context. */
-  resetCanonicalHead(canonicalHead: bigint, lockContext?: unknown): Promise<void>
+  resetCanonicalHead?(canonicalHead: bigint, lockContext?: unknown): Promise<void>
 
   /**
    * Deletes a block from the blockchain. All child blocks in the chain are
@@ -262,13 +262,16 @@ export interface BlockchainOptions extends GenesisOptions {
 export interface Consensus {
   algorithm: ConsensusAlgorithm | string
   /**
-   * Initialize genesis for consensus mechanism
+   * Initialize genesis when requested during setup. The blockchain can skip
+   * this hook when reopening an existing database.
    * @param genesisBlock genesis block
    */
   genesisInit(genesisBlock: Block): Promise<void>
 
   /**
-   * Set up consensus mechanism
+   * Bind this adapter to a blockchain. After successful initialization,
+   * hardfork checks on that blockchain reuse the same adapter without
+   * calling setup or genesisInit again.
    */
   setup({ blockchain }: ConsensusOptions): Promise<void>
 

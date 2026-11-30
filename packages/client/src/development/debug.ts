@@ -305,13 +305,18 @@ async function traceTransaction(
   let touched = new Map<string, Set<string>>()
   const checkpoints: (typeof touched)[] = []
   const currentStorageCache = new Map<string, Record<string, string>>()
+  const clearStorageTracking = () => {
+    touched.clear()
+    checkpoints.length = 0
+    currentStorageCache.clear()
+  }
 
   const checkDeadline = () => {
     if (Date.now() > deadline) throw new Error('trace execution timeout')
   }
   const beforeMessage = () => {
     checkDeadline()
-    if (disableStorage || stepCount >= maxSteps) return
+    if (disableStorage || structLogs.length >= maxSteps) return
     let bytes = 128 + touched.size * 192
     for (const slots of touched.values()) bytes += slots.size * 192
     budget.reserve(bytes)
@@ -320,13 +325,12 @@ async function traceTransaction(
   }
   const afterMessage = (result: TVMResult) => {
     checkDeadline()
-    if (disableStorage || stepCount >= maxSteps) return
-    const previous = checkpoints.pop()!
-    if (result.execResult.exceptionError !== undefined) touched = previous
+    if (disableStorage || structLogs.length >= maxSteps) return
+    const previous = checkpoints.pop()
+    if (previous !== undefined && result.execResult.exceptionError !== undefined) touched = previous
     currentStorageCache.clear()
   }
   let captureError: unknown
-  let stepCount = 0
 
   // Synchronous timeout guard: single-argument listener causes TVM._emit to invoke it synchronously.
   // Throwing a standard Error immediately aborts the VM interpreter loop at the instruction boundary
@@ -335,22 +339,23 @@ async function traceTransaction(
   const guardStep = (step: InterpreterStep) => {
     if (captureError !== undefined) throw captureError
     checkDeadline()
-    if (stepCount >= maxSteps) return
+    if (structLogs.length >= maxSteps) return
     budget.step(
       disableMemory ? 0 : step.memory.length,
       disableStack ? 0 : step.stack.length,
       disableStorage ? 0 : (touched.get(step.address.toString())?.size ?? 0),
     )
-    if (!disableStorage && (step.opcode.name === 'SLOAD' || step.opcode.name === 'SSTORE')) {
+    if (
+      !disableStorage &&
+      structLogs.length + 1 < maxSteps &&
+      (step.opcode.name === 'SLOAD' || step.opcode.name === 'SSTORE')
+    ) {
       budget.reserve(256)
     }
   }
 
   const captureStep = async (step: InterpreterStep): Promise<void> => {
-    stepCount++
-    if (stepCount > maxSteps) {
-      return
-    }
+    if (structLogs.length >= maxSteps) return
 
     const address = step.address.toString()
     let storage: Record<string, string> = {}
@@ -387,6 +392,10 @@ async function traceTransaction(
       stack: disableStack ? [] : step.stack.map(padHex64),
       storage,
     })
+    if (structLogs.length === maxSteps) {
+      clearStorageTracking()
+      return
+    }
 
     // The current opcode has not executed yet; its slot belongs to subsequent snapshots.
     if (!disableStorage && (step.opcode.name === 'SLOAD' || step.opcode.name === 'SSTORE')) {
@@ -442,9 +451,7 @@ async function traceTransaction(
     events?.removeListener('afterMessage', afterMessage)
     events?.removeListener('step', guardStep)
     events?.removeListener('step', captureListener)
-    touched.clear()
-    checkpoints.length = 0
-    currentStorageCache.clear()
+    clearStorageTracking()
     await vmCopy.stateManager.revert()
   }
 }
