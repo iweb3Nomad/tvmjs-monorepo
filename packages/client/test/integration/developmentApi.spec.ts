@@ -792,7 +792,7 @@ describe('namespaced development APIs', () => {
     }
   })
 
-  it.each(['provider', 'HTTP'])('allows mining during a paused %s trace', async (entry) => {
+  it.each(['provider', 'HTTP'])('queues traces during a paused %s replay', async (entry) => {
     await node.tre.setAccountCode(receiver, '60005000')
     await node.tre.unlockedAccounts([owner])
     const built = await provider.request({
@@ -814,7 +814,7 @@ describe('namespaced development APIs', () => {
       release = resolve
     })
     let replayPaused = false
-    vi.spyOn(vm, 'shallowCopy').mockImplementationOnce(async (...args) => {
+    const snapshot = vi.spyOn(vm, 'shallowCopy').mockImplementationOnce(async (...args) => {
       const replica = await copy(...args)
       const call = replica.tvm.runCall.bind(replica.tvm)
       vi.spyOn(replica.tvm, 'runCall').mockImplementationOnce(async (opts) => {
@@ -828,18 +828,23 @@ describe('namespaced development APIs', () => {
       entry === 'HTTP'
         ? rpc('debug_traceTransaction', [`0x${tx.txID}`])
         : provider.request({ method: 'debug_traceTransaction', params: [tx.txID] })
+    let queued: Promise<{ status: string }>
     try {
       await vi.waitFor(() => assert.isTrue(replayPaused))
+      queued = node.debug.traceTransaction(tx.txID, { tracer: 'diagnostic' })
       let mined = false
       const mine = node.tre.mine(1).then(() => {
         mined = true
       })
       await vi.waitFor(() => assert.isTrue(mined))
       await mine
+      assert.lengthOf(snapshot.mock.calls, 1)
     } finally {
       release()
       assert.isFalse(((await trace) as { failed: boolean }).failed)
     }
+    assert.strictEqual((await queued).status, 'SUCCESS')
+    assert.lengthOf(snapshot.mock.calls, 2)
   })
 
   it('trace execution timeout aborts VM execution even after exceeding structLogs limit', async () => {

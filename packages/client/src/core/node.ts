@@ -796,6 +796,8 @@ export class NodeCore {
     try {
       const result = await work()
       committed = true
+      // Inner commits keep their undo entries for outer rollback. Once canonical
+      // writes commit, the cached pending state must be rebuilt against the new head state.
       if (parentJournal === undefined) this.pendingState = undefined
       return result
     } finally {
@@ -2958,12 +2960,11 @@ export class NodeCore {
   }
 
   /**
-   * Bill an asset transfer against the issuance's free bandwidth. Three quotas
-   * must each hold the bytes — the shared pool, this holder's per-asset
-   * allowance, and the issuer's staked bandwidth — and all three are charged
-   * together; any gate failing leaves everything untouched and the caller
-   * falls back to the holder's own sources. The issuer pays from staked
-   * bandwidth only, never from the free allowance.
+   * Sponsor an asset transfer when the shared pool, the holder's per-asset
+   * allowance and the issuer's staked bandwidth all cover the bytes. Success
+   * charges the shared pool and the issuer's stake. The holder's asset usage
+   * is checked even for the issuer, but only a different holder's usage is updated.
+   * If any check fails, the caller tries the sender's regular bandwidth sources.
    */
   consumeAssetNet(holder: Address, meta: AssetMeta, bytes: number): boolean {
     const publicUsed = this.assetPublicNetUsedOf(meta)

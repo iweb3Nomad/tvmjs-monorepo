@@ -1,4 +1,4 @@
-import { bytesToHex, concatBytes, hexToBytes, setLengthLeft } from '@tvmjs/util'
+import { Lock, bytesToHex, concatBytes, hexToBytes, setLengthLeft } from '@tvmjs/util'
 import { utils } from 'tronweb'
 
 import { executeTransaction } from '../core/execution.ts'
@@ -475,6 +475,8 @@ async function traceDiagnostic(
 }
 
 export function createDebugApi(node: NodeCore): DebugApi {
+  // The API is shared per node. Concurrent replays would each allocate a VM and trace budget.
+  const traceLock = new Lock()
   function traceTransactionApi(
     txid: string,
     options?: StructLoggerTraceOptions,
@@ -493,19 +495,24 @@ export function createDebugApi(node: NodeCore): DebugApi {
   ): Promise<TransactionTrace | TransactionDiagnosticTrace> {
     const parsedOptions = parseTraceOptions(options)
     const id = transactionHash(txid).slice(2)
-    const { record, vmCopy } = await node.withWriteLock(async () => {
-      const record = node.txs.get(id)
-      if (record === undefined) throw new Error(`transaction ${id} not found`)
-      if (record.blockNumber === undefined) throw new Error('transaction has no block assigned')
-      if (record.execution === undefined)
-        throw new Error('transaction did not execute in the VM, no trace available')
-      const vmCopy = await node.vm.shallowCopy()
-      return { record, vmCopy }
-    })
-    if (parsedOptions.tracer === 'diagnostic') {
-      return traceDiagnostic(vmCopy, record, node.runtime.maxTraceBytes, parsedOptions)
+    await traceLock.acquire()
+    try {
+      const { record, vmCopy } = await node.withWriteLock(async () => {
+        const record = node.txs.get(id)
+        if (record === undefined) throw new Error(`transaction ${id} not found`)
+        if (record.blockNumber === undefined) throw new Error('transaction has no block assigned')
+        if (record.execution === undefined)
+          throw new Error('transaction did not execute in the VM, no trace available')
+        const vmCopy = await node.vm.shallowCopy()
+        return { record, vmCopy }
+      })
+      if (parsedOptions.tracer === 'diagnostic') {
+        return await traceDiagnostic(vmCopy, record, node.runtime.maxTraceBytes, parsedOptions)
+      }
+      return await traceTransaction(vmCopy, record, node.runtime.maxTraceBytes, parsedOptions)
+    } finally {
+      traceLock.release()
     }
-    return traceTransaction(vmCopy, record, node.runtime.maxTraceBytes, parsedOptions)
   }
 
   return {
