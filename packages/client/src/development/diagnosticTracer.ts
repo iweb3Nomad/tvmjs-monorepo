@@ -614,7 +614,7 @@ function updateChildTaint(
     child.taintedSlots.clear()
     return
   }
-  // Outputs from unmodelled operations do not inherit the child's flag.
+  // Only the operations modeled above propagate the child's flag to their outputs.
   for (const idx of child.taintedSlots) {
     if (idx >= len - (step.stackInputs ?? 4)) {
       child.taintedSlots.delete(idx)

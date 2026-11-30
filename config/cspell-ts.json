@@ -6,6 +6,18 @@
   ],
   "overrides": [
     {
+      "filename": "**/packages/blockchain/**",
+      "words": ["reentrancy", "uncast", "uncasts"]
+    },
+    {
+      "filename": "**/packages/vm/test/api/EIPs/eip-2565-modexp-gas-cost.spec.ts",
+      "words": ["nagydani", "qube"]
+    },
+    {
+      "filename": "**/packages/client/test/unit/contractName.spec.ts",
+      "ignoreWords": ["edbfbf"]
+    },
+    {
       "filename": "**/packages/devp2p/**",
       "ignoreWords": [
         "pirl",
@@ -252,6 +264,9 @@
     }
   ],
   "words": [
+    "holderless",
+    "unmetered",
+    "VOTEWITNESS",
     "baljson",
     "slotnum",
     "unpadding",

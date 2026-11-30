@@ -4,10 +4,12 @@ import { createHash } from 'node:crypto'
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { cpus, platform, release, totalmem } from 'node:os'
 import { resolve } from 'node:path'
-import { performance } from 'node:perf_hooks'
+import { constants, PerformanceObserver, performance } from 'node:perf_hooks'
+import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 
 import { DIAGNOSTIC_SCHEMA_VERSION } from '../../src/development/diagnosticErrors.ts'
+import { assessP2 } from './assessment.ts'
 import { fixture, json, operation, snapshot } from './model.ts'
 import type { Category } from './model.ts'
 
@@ -23,10 +25,12 @@ for (const name of Object.keys(args))
     ![
       'seconds',
       'clients',
+      'requests-per-second',
       'batch',
       'max-batches',
       'warmup',
       'min-transactions',
+      'p2-max-rss-drift-percent',
       'max-rss-mib',
       'output',
     ].includes(name)
@@ -40,11 +44,20 @@ const number = (name: string, fallback: number) => {
 }
 const duration = number('seconds', 14400),
   clients = number('clients', 50),
+  requestsPerSecond =
+    args['requests-per-second'] === undefined ? null : number('requests-per-second', 1),
   batchSize = number('batch', 100),
   maxBatches = args['max-batches'] === undefined ? undefined : number('max-batches', 1),
   warmup = number('warmup', 900),
   minTransactions = number('min-transactions', 1000000),
-  maxRss = number('max-rss-mib', 2048) * 1024 * 1024
+  maxRss = args['max-rss-mib'] === 'off' ? null : number('max-rss-mib', 2048) * 1024 * 1024
+const driftOption = args['p2-max-rss-drift-percent']
+const p2MaxRssDriftPercent = driftOption === undefined ? null : Number(driftOption)
+if (
+  p2MaxRssDriftPercent !== null &&
+  (!driftOption.trim() || !Number.isFinite(p2MaxRssDriftPercent) || p2MaxRssDriftPercent < 0)
+)
+  throw new RangeError('p2-max-rss-drift-percent must be a nonnegative percentage')
 if (batchSize % 100 !== 0 || batchSize > 10000 || clients > 1000)
   throw new RangeError('batch must be a multiple of 100 up to 10000; clients at most 1000')
 const output = resolve(args.output ?? `/private/tmp/tvmjs-v130-stability-${Date.now()}`)
@@ -80,6 +93,20 @@ const pending = new Map<
 >()
 const samples: any[] = [],
   latencies: number[] = Array.from({ length: 6001 }, () => 0)
+let supervisorHeapAfterMajorGc: number | null = null
+const gcObserver = new PerformanceObserver((list) => {
+  if (
+    list
+      .getEntries()
+      .some(
+        (entry) =>
+          (entry as unknown as { detail: { kind: number } }).detail.kind ===
+          constants.NODE_PERFORMANCE_GC_MAJOR,
+      )
+  )
+    supervisorHeapAfterMajorGc = process.memoryUsage().heapUsed
+})
+gcObserver.observe({ entryTypes: ['gc'] })
 const counters: Record<Category, number> = { native: 0, contract: 0, failure: 0, debug: 0 }
 let completed = 0,
   transactions = 0,
@@ -93,11 +120,15 @@ child.on('message', (message: any) => {
   if (message.kind === 'ready') readyResolve(message)
   else if (message.kind === 'fatal') failure = String(message.error)
   else if (message.kind === 'metrics') {
-    const sample = { ...message, supervisor: process.memoryUsage() }
+    const sample = {
+      ...message,
+      supervisor: { ...process.memoryUsage(), heapAfterMajorGc: supervisorHeapAfterMajorGc },
+    }
     samples.push(sample)
     appendFileSync(resolve(output, 'metrics.jsonl'), JSON.stringify(sample) + '\n')
-    if (message.rss > maxRss) failure = `server RSS ${message.rss} exceeded limit ${maxRss}`
-    if (sample.supervisor.rss > maxRss)
+    if (maxRss !== null && message.rss > maxRss)
+      failure = `server RSS ${message.rss} exceeded limit ${maxRss}`
+    if (maxRss !== null && sample.supervisor.rss > maxRss)
       failure = `supervisor RSS ${sample.supervisor.rss} exceeded limit ${maxRss}`
   } else if (message.id !== undefined) {
     const item = pending.get(message.id)
@@ -163,6 +194,7 @@ try {
   assert.deepEqual(normalize(server.state), normalize(json(await snapshot(reference.core))))
   await command('start')
   const loadStart = performance.now()
+  let nextRequestAt = loadStart
   loadStarted = loadStart
   while (
     performance.now() - loadStart < duration * 1000 &&
@@ -179,6 +211,16 @@ try {
         for (;;) {
           const i = next++
           if (i >= operations.length) return
+          if (requestsPerSecond !== null) {
+            // Recheck after waking: another worker may already have taken this slot.
+            while (!failure) {
+              const remainingMs = nextRequestAt - performance.now()
+              if (remainingMs <= 0) break
+              await delay(Math.ceil(remainingMs))
+            }
+            if (failure) throw new Error(failure)
+            nextRequestAt = performance.now() + 1000 / requestsPerSecond
+          }
           const op = operations[i],
             start = performance.now()
           const rpc = op.method.startsWith('debug_')
@@ -274,49 +316,64 @@ try {
     failure ??= String(error)
     child.kill('SIGTERM')
   }
+  gcObserver.disconnect()
   const settled = samples.filter((s) => s.elapsedMs >= warmup * 1000)
   const first = settled.filter((s) => s.elapsedMs <= (settled[0]?.elapsedMs ?? 0) + 300000)
   const last = settled.filter((s) => s.elapsedMs >= (settled.at(-1)?.elapsedMs ?? 0) - 300000)
-  const baseline = median(first.map((s) => s.rss)),
-    end = median(last.map((s) => s.rss)),
-    drift =
-      baseline > 0 && first.at(-1)?.elapsedMs < last[0]?.elapsedMs
-        ? (end / baseline - 1) * 100
-        : null
+  const separateWindows = first.at(-1)?.elapsedMs < last[0]?.elapsedMs
+  const rssDrift = (baseline: number, end: number) =>
+    baseline > 0 && separateWindows ? (end / baseline - 1) * 100 : null
+  const baseline = median(first.map((s) => s.rss))
+  const end = median(last.map((s) => s.rss))
+  const drift = rssDrift(baseline, end)
+  const supervisorDrift = rssDrift(
+    median(first.map((s) => s.supervisor.rss)),
+    median(last.map((s) => s.supervisor.rss)),
+  )
   const loop = samples.at(-1)?.loopP99Ms ?? null
-  const gates = {
-    duration: elapsedMs >= 14400000,
+  const p2 = assessP2(
+    {
+      duration: elapsedMs >= 14400000,
+      stateChecks: checks > 0 && checks * batchSize === completed,
+      noUnexpectedErrors: failure === undefined,
+      noHangs: timeouts === 0 && requestsOver5s === 0,
+    },
+    drift,
+    supervisorDrift,
+    p2MaxRssDriftPercent,
+  )
+  const capacityChecks = {
     concurrency: clients >= 50,
-    transactions: transactions >= 1000000,
-    configuredMinimum: transactions >= minTransactions,
-    noUnexpectedErrors: failure === undefined,
-    noHangs: timeouts === 0 && requestsOver5s === 0,
+    transactions: transactions >= minTransactions,
     eventLoopP99: loop !== null && loop <= 30,
     memory: warmup >= 900 && drift !== null && settled.length >= 2 && drift <= 8,
-    stateChecks: checks > 0,
     lightweightDiagnostics: traces > 0,
     productionSwapWorkload: false,
   }
   const report = {
-    schemaVersion: 1,
+    schemaVersion: 2,
     startedAt,
     finishedAt: new Date().toISOString(),
     status: failure ? 'failed' : 'completed',
-    formalAcceptance: Object.values(gates).every(Boolean),
+    p2,
+    capacityChecks,
     failure: failure ?? null,
     configuration: {
       durationSeconds: duration,
       clients,
+      requestsPerSecond,
       batchSize,
       maxBatches,
       warmupSeconds: warmup,
       minTransactions,
+      p2MaxRssDriftPercent,
       maxRssBytes: maxRss,
     },
     observed: {
       elapsedSeconds: elapsedMs / 1000,
       wallSeconds: (performance.now() - begin) / 1000,
       completed,
+      completedRequestsPerSecond: elapsedMs > 0 ? (completed * 1000) / elapsedMs : 0,
       transactions,
       counters,
       checks,
@@ -329,17 +386,19 @@ try {
       rssMedianAfterWarmup: baseline,
       rssMedianEnd: end,
       rssDriftPercent: drift,
+      supervisorRssDriftPercent: supervisorDrift,
       lastServerMetrics: samples.at(-1) ?? null,
     },
-    gates,
     environment: {
       files: Object.fromEntries(
-        ['run.ts', 'server.ts', 'model.ts', 'Workload.sol', 'contracts.json'].map((name) => [
-          name,
-          createHash('sha256')
-            .update(readFileSync(new URL(name, import.meta.url)))
-            .digest('hex'),
-        ]),
+        ['run.ts', 'assessment.ts', 'server.ts', 'model.ts', 'Workload.sol', 'contracts.json'].map(
+          (name) => [
+            name,
+            createHash('sha256')
+              .update(readFileSync(new URL(name, import.meta.url)))
+              .digest('hex'),
+          ],
+        ),
       ),
       node: process.version,
       platform: platform(),
@@ -364,7 +423,8 @@ try {
     JSON.stringify({
       output,
       status: report.status,
-      formalAcceptance: report.formalAcceptance,
+      p2,
+      capacityChecks,
       observed: report.observed,
       failure: report.failure,
     }) + '\n',

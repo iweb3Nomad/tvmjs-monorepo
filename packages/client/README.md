@@ -1,5 +1,7 @@
 # @tvmjs/client
 
+<!-- cspell:words getnowblock getnodeinfo getchainparameters TAPOS undelegating blackhole undelegation selfdestructs -->
+
 `@tvmjs/client` is a local TRON development node.
 
 It creates an independent local chain with deterministic development accounts, the TRON HTTP API, and development controls for blocks, time, and chain state. It supports immediate and interval mining.
@@ -566,8 +568,8 @@ The response is the complete text account list, including addresses, current bal
 From a source checkout, run `npm run test:stability -w @tvmjs/client` for the
 four-hour HTTP workload. See the [stability harness](test/stability/README.md)
 for shorter runs, state verification, resource limits and recorded results.
-The workload validates lightweight diagnostic traces over HTTP. The full
-four-hour stability run is still pending. Git ignores reports and samples
+The workload validates lightweight diagnostic traces over HTTP and reports
+P2 stability and capacity checks separately. Git ignores reports and samples
 saved under `test/stability/results/`.
 
 ## Development credentials

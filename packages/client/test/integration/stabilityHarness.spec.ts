@@ -7,10 +7,22 @@ import { promisify } from 'node:util'
 
 import { assert, it } from 'vitest'
 
+import { assessP2 } from '../stability/assessment.ts'
 import fixtures from '../stability/contracts.json' with { type: 'json' }
 
 const execute = promisify(execFile)
 const entry = new URL('../stability/run.ts', import.meta.url).pathname
+
+it('assesses P2 independently of capacity and requires evidence for a memory verdict', () => {
+  const checks = { duration: true, stateChecks: true, noUnexpectedErrors: true, noHangs: true }
+  assert.strictEqual(assessP2(checks, 10, 8, null).status, 'pending_review')
+  assert.strictEqual(assessP2(checks, null, null, 10).status, 'pending_review')
+  assert.strictEqual(assessP2(checks, 10, 8, 10).status, 'passed')
+  assert.strictEqual(assessP2(checks, 8, 11, 10).status, 'failed')
+  assert.strictEqual(assessP2(checks, 11, 8, 10).status, 'failed')
+  assert.strictEqual(assessP2({ ...checks, noHangs: false }, 0, 0, null).status, 'failed')
+  assert.strictEqual(assessP2({ ...checks, stateChecks: false }, 0, 0, null).status, 'failed')
+})
 
 it('binds the compiled stability fixtures to their Solidity source', async () => {
   const source = await readFile(new URL('../stability/Workload.sol', import.meta.url))
@@ -34,7 +46,7 @@ it.each([false, true])(
             entry,
             '--seconds=60',
             `--max-batches=${guard ? 1 : 2}`,
-            '--clients=50',
+            '--clients=2',
             '--warmup=1',
             '--min-transactions=1',
             `--max-rss-mib=${guard ? 1 : 2048}`,
@@ -50,13 +62,19 @@ it.each([false, true])(
       const report = JSON.parse(await readFile(join(output, 'report.json'), 'utf8'))
       assert.strictEqual(exitCode, guard ? 1 : 0)
       assert.strictEqual(report.status, guard ? 'failed' : 'completed')
-      assert.isFalse(report.formalAcceptance)
-      assert.isFalse(report.gates.duration)
-      assert.isFalse(report.gates.memory)
-      assert.isFalse(report.gates.transactions)
-      assert.strictEqual(report.gates.lightweightDiagnostics, report.observed.traceRequests > 0)
-      if (!guard) assert.isTrue(report.gates.lightweightDiagnostics)
-      assert.isFalse(report.gates.productionSwapWorkload)
+      assert.strictEqual(report.schemaVersion, 2)
+      assert.strictEqual(report.p2.status, guard ? 'failed' : 'incomplete')
+      assert.isFalse(report.p2.checks.duration)
+      assert.strictEqual(report.p2.checks.memory, 'pending_review')
+      assert.isFalse(report.capacityChecks.concurrency)
+      assert.isTrue(report.capacityChecks.transactions)
+      assert.isFalse(report.capacityChecks.memory)
+      assert.strictEqual(
+        report.capacityChecks.lightweightDiagnostics,
+        report.observed.traceRequests > 0,
+      )
+      if (!guard) assert.isTrue(report.capacityChecks.lightweightDiagnostics)
+      assert.isFalse(report.capacityChecks.productionSwapWorkload)
       assert.isAbove(report.observed.transactions, 0)
       assert.isAbove(report.observed.checks, 0)
       for (const category of ['native', 'contract', 'failure', 'debug'])

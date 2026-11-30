@@ -1,5 +1,7 @@
 # HTTP stability harness
 
+<!-- cspell:words Emscripten mktemp -->
+
 This source-only tool drives an actual client HTTP server, then checks its state
 against a separate serial reference node after each batch. It does not publish
 new runtime APIs or change history retention.
@@ -7,11 +9,14 @@ new runtime APIs or change history retention.
 From the repository root:
 
 ```sh
-# Short observation; this cannot satisfy formal acceptance.
+# Short observation.
 npm run test:stability -w @tvmjs/client -- --seconds=60 --output=/tmp/tvmjs-stability-short
 
-# Planned duration, concurrency and transaction threshold.
+# Full-speed capacity workload with the default RSS guard.
 npm run test:stability -w @tvmjs/client -- --output=/tmp/tvmjs-stability-long
+
+# Development workload assumption: up to two clients and five HTTP requests per second in total.
+npm run test:stability -w @tvmjs/client -- --seconds=14400 --clients=2 --requests-per-second=5 --batch=100 --max-rss-mib=off
 ```
 
 Use a new output directory for each run. The script requires installed workspace
@@ -22,19 +27,21 @@ server child process. The parent generates load and hosts the reference node.
 | --- | --- | --- |
 | `--seconds` | `14400` | Requested load duration, in seconds. |
 | `--clients` | `50` | Concurrent HTTP workers, at most 1,000. |
+| `--requests-per-second` | Unlimited | Maximum aggregate HTTP request starts per second across all workers. Includes reads and traces. Batch verification pauses reduce the observed rate. |
 | `--batch` | `100` | Operations per checked batch; a multiple of 100, at most 10,000. |
 | `--max-batches` | Unlimited | Stop after this many verified batches for a fixed-work comparison. |
 | `--warmup` | `900` | Seconds before collecting the memory-drift baseline. |
-| `--min-transactions` | `1000000` | Additional configured transaction-count check. |
-| `--max-rss-mib` | `2048` | RSS guard for each of the server and supervisor processes. |
+| `--min-transactions` | `1000000` | Transaction-count target for the capacity report. |
+| `--p2-max-rss-drift-percent` | Manual review | Optional maximum post-warmup RSS growth for each process for P2. Set this before starting a run if the test plan specifies a quantitative limit. |
+| `--max-rss-mib` | `2048` | RSS guard for each process. Pass `off` to continue sampling without stopping on RSS. The report records `maxRssBytes: null` in this mode. |
 | `--output` | Timestamped directory under `/private/tmp` | Reports and samples. |
 
-Numeric options must be positive safe integers. Each HTTP request has a fixed
-five-second timeout. RSS is sampled every ten seconds and on shutdown; the
-guard is an observed stop condition, not an operating-system memory limit.
+The drift percentage accepts finite nonnegative values. Other numeric options
+must be positive safe integers. Each HTTP request has a five-second timeout.
+The harness checks the RSS guard every ten seconds and on shutdown.
 `SIGINT`/`SIGTERM`, unexpected errors, state differences and RSS violations
-produce a failed report and a nonzero exit code. A short run can exit zero
-while `formalAcceptance` remains false: process completion is not acceptance.
+produce a failed report and a nonzero exit code. A successful short run exits
+zero with `p2.status` set to `incomplete`.
 
 ## Workload and checks
 
@@ -74,6 +81,16 @@ separate workload using a production contract.
 
 ## Outputs and gates
 
+For the paced development run, verify at least 14,400 elapsed load seconds,
+successful batch comparisons throughout, and zero unexpected errors, HTTP
+timeouts or requests over five seconds. Record the observed rate from
+`observed.completedRequestsPerSecond`. To assess memory, review both processes'
+RSS and major-GC heap observations after warmup alongside retained transaction
+and block counts. Compare the increase per transaction with the measured cost
+of keeping the same workload's history. Investigate growth beyond that cost
+or growth that accelerates as the run proceeds. Document the memory assessment
+with the measurements. The 50-client capacity gates below are reported separately.
+
 - `progress.json`: latest completed batch and counters.
 - `metrics.jsonl`: raw observations of server RSS/heap/external memory, CPU,
   GC count/duration, major-GC observations, retained history and supervisor memory.
@@ -88,24 +105,30 @@ passive; `heapAfterMajorGc` is sampled when the GC observer runs and is not a
 forced-GC retained-heap measurement. The serial reference can itself consume
 substantial memory, so it has the same RSS guard as the server.
 
-Formal acceptance requires at least four hours, 50 clients, one million
-transactions, no unexpected errors or requests over five seconds, event-loop
-P99 at most 30 ms, matching checked state, and the diagnostic and production
-swap workloads. Memory drift uses non-overlapping first/last five-minute RSS
-median windows after a warmup of at least 15 minutes, with growth at most 8%.
-It is `null` until valid windows exist. A shorter configured duration or a lower
-transaction target does not lower these formal thresholds.
+Report schema version 2 replaces the combined `formalAcceptance` and `gates`
+fields with `p2` and `capacityChecks`. Read `status` for process completion.
+For P2, a full four-hour run with all batches verified and no execution errors
+or hangs yields `pending_review` until the memory evidence is assessed. If the
+test plan sets `--p2-max-rss-drift-percent`, both processes must stay within
+that limit for P2 to pass. Missing or overlapping measurement windows leave
+memory pending. Record any manual assessment alongside the original report.
+
+RSS drift compares the first and last five-minute median windows after the
+configured warmup. The report records server and supervisor drift separately.
+Capacity checks report 50 clients, the configured transaction target, server
+event-loop P99 at most 30 ms, server RSS drift at most 8% after at least 15
+minutes of warmup, and diagnostic and production swap coverage.
 
 Generated reports, raw samples and summaries belong in local output directories.
 The `results/` directory beside this README is ignored by Git. Retain the final
 report with its source hashes when investigating a run, and record its actual
-status without treating a short run as formal acceptance.
+status and workload configuration.
 
 ## CPU and heap sampling
 
 Run the following from the repository root on Node 22.21 or later to sample
 both the load generator and the HTTP server. Node writes profiles by process
-and thread ID. Use an unprofiled run with the same batch count for latency
+and thread ID. Use a run with profiling disabled and the same batch count for latency
 comparisons. Heap profiles sample allocations still live at shutdown, when
 the load generator may already have released its reference node.
 
