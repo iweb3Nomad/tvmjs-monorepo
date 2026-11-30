@@ -1364,7 +1364,7 @@ export class NodeCore {
       }
     }
     const gasLimit = callerLimit + creatorLimit
-    const execution: TransactionExecution = {
+    const execution = {
       params,
       stateRoot: await this.stateManager.getStateRoot(),
       block: this.executionEnvBlock(),
@@ -1488,7 +1488,23 @@ export class NodeCore {
     await this.stateManager.flush()
 
     return {
-      execution,
+      execution: {
+        ...execution,
+        // The client uses the TRON execution profile. Historical VM calls need
+        // its opcode-visible header fields, not a second complete block.
+        block: {
+          header: {
+            number: execution.block.header.number,
+            timestamp: execution.block.header.timestamp,
+            coinbase: execution.block.header.coinbase,
+            difficulty: execution.block.header.difficulty,
+            gasLimit: execution.block.header.gasLimit,
+            baseFeePerGas: execution.block.header.baseFeePerGas,
+            slotNumber: execution.block.header.slotNumber,
+            prevRandao: execution.block.header.mixHash,
+          },
+        },
+      },
       execResult,
       energyUsed,
       energyFeeSun,

@@ -92,13 +92,13 @@ export class BlockHeader {
   constructor(headerData: HeaderData, opts: BlockOptions = {}) {
     rejectRemovedHeaderFields(headerData)
     if (opts.common) {
-      this.common = opts.common.copy()
+      this.common = opts.common.copy(opts.params ?? paramsBlock)
     } else {
       this.common = new Common({
         chain: TronMainnet, // default
+        params: opts.params ?? paramsBlock,
       })
     }
-    this.common.updateParams(opts.params ?? paramsBlock)
 
     this.keccakFunction = this.common.customCrypto.keccak256 ?? keccak_256
 

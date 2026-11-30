@@ -82,6 +82,13 @@ function compareForkVersions(a: number[], b: number[]): number {
   return 0
 }
 
+// A chain typically constructs many headers with the same block parameter overrides.
+// Retain only the most recent overlay for each source parameter cache.
+const copyParamsCache = new WeakMap<
+  ParamsConfig,
+  { overrides: string; params: ParamsDict; active: ParamsConfig }
+>()
+
 export class Common {
   readonly DEFAULT_HARDFORK: string | Hardfork
 
@@ -193,11 +200,12 @@ export class Common {
    * @param overwrite Set to false when loading defaults to preserve caller overrides.
    */
   updateParams(params: ParamsDict, overwrite = true) {
+    const updated = { ...this._params }
     for (const [eip, paramsConfig] of Object.entries(params)) {
       if (!(eip in this._params)) {
-        this._params[eip] = JSON.parse(JSON.stringify(paramsConfig)) // copy
+        updated[eip] = JSON.parse(JSON.stringify(paramsConfig)) // copy
       } else {
-        this._params[eip] = JSON.parse(
+        updated[eip] = JSON.parse(
           JSON.stringify(
             overwrite
               ? { ...this._params[eip], ...paramsConfig }
@@ -206,7 +214,7 @@ export class Common {
         ) // copy
       }
     }
-
+    this._params = updated
     this._buildParamsCache()
   }
 
@@ -985,17 +993,36 @@ export class Common {
   }
 
   /**
-   * Returns a deep copy of this {@link Common} instance.
+   * Returns an independent copy, optionally applying parameter overrides.
    */
-  copy(): Common {
-    return new Common({
+  copy(params?: ParamsDict): Common {
+    const copy = new Common({
       chain: this._chainParams,
       hardfork: this._hardfork,
-      params: this._params,
       eips: this._eips,
       activatedProposals: this._activatedProposals,
       forkVersion: this.forkVersion(),
       customCrypto: this.customCrypto,
     })
+    // Both dictionaries are replaced on mutation. Chain metadata, crypto and
+    // events retain the constructor's normal copy semantics.
+    copy._params = this._params
+    copy._paramsCache = this._paramsCache
+    if (params !== undefined) {
+      const overrides = JSON.stringify(params)
+      const cached = copyParamsCache.get(this._paramsCache)
+      if (cached?.overrides === overrides) {
+        copy._params = cached.params
+        copy._paramsCache = cached.active
+      } else {
+        copy.updateParams(params)
+        copyParamsCache.set(this._paramsCache, {
+          overrides,
+          params: copy._params,
+          active: copy._paramsCache,
+        })
+      }
+    }
+    return copy
   }
 }
