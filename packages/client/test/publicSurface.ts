@@ -8,6 +8,7 @@ export const PUBLIC_SURFACE = [
   'DIAGNOSTIC_SCHEMA_VERSION',
   'InvalidParamsError',
   'MethodNotFoundError',
+  'TraceError',
   'TronNode',
   'TronProvider',
   'createHttpServer',

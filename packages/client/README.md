@@ -504,7 +504,8 @@ Traces include all steps and all memory words by default (`tracer: 'structLogger
 #### Lightweight diagnostic tracer (`tracer: 'diagnostic'`)
 
 `limit`, `disableMemory`, `disableStack` and `disableStorage` apply only to
-`structLogger`. Passing any of them with `diagnostic` returns JSON-RPC
+`structLogger`. JavaScript callers can omit these options or pass `undefined`.
+Passing a defined value with `diagnostic` returns JSON-RPC
 `-32602`. Both modes reject unknown option names, including unknown fields
 inside `tracerConfig`. Configure `maxTraceBytes` on the node at startup.
 
@@ -543,6 +544,9 @@ For `debug_traceTransaction` errors with JSON-RPC code `-32000`, clients can
 use `error.data.reason` to distinguish `TIMEOUT`, `BUDGET`, `QUEUE_FULL`,
 `UNAVAILABLE` (the transaction cannot be traced), and `REPLAY` (an internal
 failure). Internal failures return the public message `trace replay failed`.
+Direct API and provider callers can import `TraceError` from `@tvmjs/client`
+and use `instanceof TraceError` to read the typed `reason` property.
+The package also exports the `TraceErrorReason` type.
 
 `debug_storageRangeAt` reads the current chain head; `txIndex` must be `0`.
 Row keys and `nextKey` are 48-byte synthetic cursors, returned as 96 hex digits

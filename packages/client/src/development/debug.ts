@@ -113,7 +113,7 @@ export function parseTraceOptions(value: unknown): ParsedTraceOptions {
   const timeout = parseTraceTimeout(input.timeout)
   if (input.tracer === 'diagnostic') {
     for (const key of ['limit', ...captureFlags]) {
-      if (Object.prototype.hasOwnProperty.call(input, key)) {
+      if (input[key] !== undefined) {
         throw new InvalidParamsError(`${key} is only supported when tracer is "structLogger"`)
       }
     }

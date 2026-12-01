@@ -31,6 +31,19 @@ describe('trace options validation', () => {
     })
   })
 
+  it('treats undefined capture options as omitted for diagnostic traces', () => {
+    const options = { tracer: 'diagnostic' }
+    expect(
+      parseTraceOptions({
+        ...options,
+        limit: undefined,
+        disableMemory: undefined,
+        disableStack: undefined,
+        disableStorage: undefined,
+      }),
+    ).toEqual(parseTraceOptions(options))
+  })
+
   it.each([
     { maxCallFrames: 1, maxReturnDataBytes: 0 },
     { maxCallFrames: 4096, maxReturnDataBytes: 1_048_576 },
@@ -64,6 +77,10 @@ describe('trace options validation', () => {
     { tracer: 'unknown' },
     { tracer: 123 },
     { tracer: null },
+    { tracer: 'diagnostic', limit: 0 },
+    { tracer: 'diagnostic', limit: null },
+    { tracer: 'diagnostic', disableMemory: false },
+    { tracer: 'diagnostic', unknownOption: undefined },
     { tracerConfig: {} },
     { tracer: 'structLogger', tracerConfig: {} },
     { tracer: 'diagnostic', tracerConfig: null },

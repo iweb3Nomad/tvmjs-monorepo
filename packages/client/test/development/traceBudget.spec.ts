@@ -5,6 +5,7 @@ import { assert, describe, expect, it, vi } from 'vitest'
 
 import { nodeCore } from '../../src/core/nodeAccess.ts'
 import { parseTronAddress } from '../../src/dialect/tron/address.ts'
+import { TraceError } from '../../src/index.ts'
 import { TronNode } from '../../src/node.ts'
 import { TronProvider } from '../../src/provider.ts'
 
@@ -45,6 +46,7 @@ describe('debug trace allocation budget', () => {
     })
     await Promise.all([
       ...lookups,
+      expect(overflow).rejects.toBeInstanceOf(TraceError),
       expect(overflow).rejects.toMatchObject({ message: 'trace queue full', reason: 'QUEUE_FULL' }),
     ])
 

@@ -46,6 +46,8 @@ export type {
   TransactionDiagnosticTrace,
 } from './development/diagnosticTracer.ts'
 export type { TreApi } from './development/tre.ts'
+export { TraceError } from './development/traceErrors.ts'
+export type { TraceErrorReason } from './development/traceErrors.ts'
 export { BlockTimeChangeError } from './core/mining.ts'
 export type { BlockTimeChangeErrorData } from './core/mining.ts'
 export { InvalidParamsError, MethodNotFoundError, TronProvider } from './provider.ts'
