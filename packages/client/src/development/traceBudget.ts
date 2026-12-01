@@ -1,3 +1,5 @@
+import { TraceBudgetError } from './traceErrors.ts'
+
 /**
  * Conservative allocation accounting, including UTF-16 hex strings, references
  * and object/array overhead. This is a per-trace budget, not an exact heap meter.
@@ -12,7 +14,7 @@ export class TraceBudget {
   }
 
   reserve(bytes: number): void {
-    if (bytes > this.remaining) throw new Error('trace size limit exceeded')
+    if (bytes > this.remaining) throw new TraceBudgetError()
     this.remaining -= bytes
   }
 

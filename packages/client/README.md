@@ -503,6 +503,11 @@ Traces include all steps and all memory words by default (`tracer: 'structLogger
 
 #### Lightweight diagnostic tracer (`tracer: 'diagnostic'`)
 
+`limit`, `disableMemory`, `disableStack` and `disableStorage` apply only to
+`structLogger`. Passing any of them with `diagnostic` returns JSON-RPC
+`-32602`. Both modes reject unknown option names, including unknown fields
+inside `tracerConfig`. Configure `maxTraceBytes` on the node at startup.
+
 Inspired by Hardhat/geth tracers, passing `{ tracer: 'diagnostic', tracerConfig? }` replays the transaction in isolation without collecting per-step `structLogs` snapshots, reducing memory overhead for long-running calls while preserving timeout guards and call/return-data budgets.
 
 `tracerConfig` (only valid when `tracer` is `'diagnostic'`):
@@ -533,6 +538,11 @@ Programmatic script example: see [examples/diagnoseTransaction.ts](./examples/di
 Each node runs one transaction trace at a time and accepts up to 32 waiting requests across HTTP, provider and direct API calls. Both tracers share this FIFO queue. When the queue is full, new requests receive `trace queue full` (JSON-RPC `-32000`) and can retry after a slot opens. Each request creates its VM copy when its turn begins. The trace timeout covers replay, so total response time can include additional time in the queue. Mining can continue during replay.
 
 Each trace has a default 32 MiB allocation budget, configurable at node startup with `runtime.maxTraceBytes`. Before copying data, the tracer charges conservative estimates for step objects, hex memory and stack words, storage snapshots, nested-frame bookkeeping and the encoded return value. Charges are cumulative and not refunded. Exceeding the budget aborts replay, discards its writes and returns `trace size limit exceeded` (HTTP JSON-RPC `-32000`), without a partial trace. This estimate is not an exact JavaScript heap limit and does not cover VM execution memory or transport serialization. Disabling memory/stack/storage capture or setting a positive step limit reduces trace allocations; neither `limit: 0` nor a longer timeout bypasses the budget.
+
+For `debug_traceTransaction` errors with JSON-RPC code `-32000`, clients can
+use `error.data.reason` to distinguish `TIMEOUT`, `BUDGET`, `QUEUE_FULL`,
+`UNAVAILABLE` (the transaction cannot be traced), and `REPLAY` (an internal
+failure). Internal failures return the public message `trace replay failed`.
 
 `debug_storageRangeAt` reads the current chain head; `txIndex` must be `0`.
 Row keys and `nextKey` are 48-byte synthetic cursors, returned as 96 hex digits

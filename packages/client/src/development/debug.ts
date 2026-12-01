@@ -8,6 +8,7 @@ import { parseBytes, parseInteger } from '../input.ts'
 import { InvalidParamsError } from '../provider.ts'
 import { DiagnosticTracer } from './diagnosticTracer.ts'
 import { TraceBudget } from './traceBudget.ts'
+import { TraceError, TraceQueueFullError, TraceTimeoutError } from './traceErrors.ts'
 import { parseTraceTimeout } from './traceTimeout.ts'
 
 import type { InterpreterStep, TVMResult } from '@tvmjs/tvm'
@@ -21,27 +22,43 @@ export type { DiagnosticTracerConfig, TransactionDiagnosticTrace } from './diagn
 
 export type TraceTracerName = 'structLogger' | 'diagnostic'
 
-export interface TraceOptions {
+interface TraceTiming {
+  /** Positive replay duration in ms or a string with ms/s/m/h units, at most 24h. */
+  timeout?: number | string
+}
+
+export interface StructLoggerTraceOptions extends TraceTiming {
+  tracer?: 'structLogger'
+  tracerConfig?: never
   disableStorage?: boolean
   disableMemory?: boolean
   disableStack?: boolean
   /** Maximum captured steps. Omitted or zero captures all steps. */
   limit?: number
-  /** Positive duration in ms or a string with ms/s/m/h units, at most 24h. */
-  timeout?: number | string
-  /** Built-in tracer mode. Omitted or 'structLogger' returns full opcode structLogs. */
-  tracer?: TraceTracerName
-  /** Configuration options for the selected tracer (supported with tracer: 'diagnostic'). */
-  tracerConfig?: DiagnosticTracerConfig
 }
 
-export type StructLoggerTraceOptions = TraceOptions & { tracer?: 'structLogger' }
-export type DiagnosticTraceOptions = TraceOptions & { tracer: 'diagnostic' }
+export interface DiagnosticTraceOptions extends TraceTiming {
+  tracer: 'diagnostic'
+  tracerConfig?: DiagnosticTracerConfig
+  limit?: never
+  disableStorage?: never
+  disableMemory?: never
+  disableStack?: never
+}
 
-type ParsedTraceOptions = Omit<TraceOptions, 'timeout'> & { timeout: number }
+export type TraceOptions = StructLoggerTraceOptions | DiagnosticTraceOptions
+type ParsedTraceOptions = TraceOptions & { timeout: number }
 
 const MAX_CALL_FRAMES = 4096
 const MAX_RETURN_DATA_BYTES = 1024 * 1024
+const captureFlags = ['disableStorage', 'disableMemory', 'disableStack'] as const
+const knownOptions = ['timeout', 'tracer', 'tracerConfig', 'limit', ...captureFlags]
+
+function checkOptionKeys(input: object, allowed: readonly string[], scope: string) {
+  for (const key of Object.keys(input)) {
+    if (!allowed.includes(key)) throw new InvalidParamsError(`unknown ${scope} option: ${key}`)
+  }
+}
 
 function parseDiagnosticTracerConfig(value: unknown): DiagnosticTracerConfig {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) {
@@ -49,6 +66,7 @@ function parseDiagnosticTracerConfig(value: unknown): DiagnosticTracerConfig {
   }
   const input = value as Record<string, unknown>
   const config: DiagnosticTracerConfig = {}
+  checkOptionKeys(input, ['includeCalls', 'maxCallFrames', 'maxReturnDataBytes'], 'tracerConfig')
   if (input.includeCalls !== undefined) {
     if (typeof input.includeCalls !== 'boolean') {
       throw new InvalidParamsError('tracerConfig.includeCalls must be a boolean')
@@ -91,8 +109,31 @@ export function parseTraceOptions(value: unknown): ParsedTraceOptions {
     throw new InvalidParamsError('trace options must be an object')
   }
   const input = value as Record<string, unknown>
-  const options: Omit<TraceOptions, 'timeout'> = {}
-  for (const key of ['disableStorage', 'disableMemory', 'disableStack'] as const) {
+  checkOptionKeys(input, knownOptions, 'trace')
+  const timeout = parseTraceTimeout(input.timeout)
+  if (input.tracer === 'diagnostic') {
+    for (const key of ['limit', ...captureFlags]) {
+      if (Object.prototype.hasOwnProperty.call(input, key)) {
+        throw new InvalidParamsError(`${key} is only supported when tracer is "structLogger"`)
+      }
+    }
+    return {
+      tracer: 'diagnostic',
+      timeout,
+      tracerConfig:
+        input.tracerConfig === undefined
+          ? undefined
+          : parseDiagnosticTracerConfig(input.tracerConfig),
+    }
+  }
+  if (input.tracer !== undefined && input.tracer !== 'structLogger') {
+    throw new InvalidParamsError('tracer must be "structLogger" or "diagnostic"')
+  }
+  if (input.tracerConfig !== undefined) {
+    throw new InvalidParamsError('tracerConfig is only supported when tracer is "diagnostic"')
+  }
+  const options: StructLoggerTraceOptions = {}
+  for (const key of captureFlags) {
     if (input[key] !== undefined) {
       if (typeof input[key] !== 'boolean') {
         throw new InvalidParamsError(`${key} must be a boolean`)
@@ -106,19 +147,8 @@ export function parseTraceOptions(value: unknown): ParsedTraceOptions {
     }
     options.limit = input.limit
   }
-  if (input.tracer !== undefined) {
-    if (input.tracer !== 'structLogger' && input.tracer !== 'diagnostic') {
-      throw new InvalidParamsError('tracer must be "structLogger" or "diagnostic"')
-    }
-    options.tracer = input.tracer
-  }
-  if (input.tracerConfig !== undefined) {
-    if (input.tracer !== 'diagnostic') {
-      throw new InvalidParamsError('tracerConfig is only supported when tracer is "diagnostic"')
-    }
-    options.tracerConfig = parseDiagnosticTracerConfig(input.tracerConfig)
-  }
-  return { ...options, timeout: parseTraceTimeout(input.timeout) }
+  if (input.tracer !== undefined) options.tracer = input.tracer
+  return { ...options, timeout }
 }
 
 export interface TransactionTrace {
@@ -312,7 +342,7 @@ async function traceTransaction(
   }
 
   const checkDeadline = () => {
-    if (Date.now() > deadline) throw new Error('trace execution timeout')
+    if (Date.now() > deadline) throw new TraceTimeoutError()
   }
   const beforeMessage = () => {
     checkDeadline()
@@ -505,16 +535,20 @@ export function createDebugApi(node: NodeCore): DebugApi {
   ): Promise<TransactionTrace | TransactionDiagnosticTrace> {
     const parsedOptions = parseTraceOptions(options)
     const id = transactionHash(txid).slice(2)
-    if (activeAndQueuedTraces >= 1 + MAX_QUEUED_TRACES) throw new Error('trace queue full')
+    if (activeAndQueuedTraces >= 1 + MAX_QUEUED_TRACES) throw new TraceQueueFullError()
     activeAndQueuedTraces++
     await traceLock.acquire()
     try {
       const { record, vmCopy } = await node.withWriteLock(async () => {
         const record = node.txs.get(id)
-        if (record === undefined) throw new Error(`transaction ${id} not found`)
-        if (record.blockNumber === undefined) throw new Error('transaction has no block assigned')
+        if (record === undefined) throw new TraceError(`transaction ${id} not found`, 'UNAVAILABLE')
+        if (record.blockNumber === undefined)
+          throw new TraceError('transaction has no block assigned', 'UNAVAILABLE')
         if (record.execution === undefined)
-          throw new Error('transaction did not execute in the VM, no trace available')
+          throw new TraceError(
+            'transaction did not execute in the VM, no trace available',
+            'UNAVAILABLE',
+          )
         const vmCopy = await node.vm.shallowCopy()
         return { record, vmCopy }
       })

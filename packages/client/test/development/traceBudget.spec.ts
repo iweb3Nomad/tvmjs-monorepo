@@ -43,7 +43,10 @@ describe('debug trace allocation budget', () => {
       method: 'debug_traceTransaction',
       params: [txid, { tracer: 'diagnostic' }],
     })
-    await Promise.all([...lookups, expect(overflow).rejects.toThrow('trace queue full')])
+    await Promise.all([
+      ...lookups,
+      expect(overflow).rejects.toMatchObject({ message: 'trace queue full', reason: 'QUEUE_FULL' }),
+    ])
 
     const retries = await Promise.all(
       Array.from({ length: 33 }, () => node.debug.traceTransaction(txid)),
@@ -141,7 +144,6 @@ describe('debug trace allocation budget', () => {
         disableMemory: true,
         limit: 0,
         timeout: '1m',
-        maxTraceBytes: Number.MAX_SAFE_INTEGER,
       }
       await expect(node.debug.traceTransaction(txid, options)).rejects.toThrow(
         'trace size limit exceeded',

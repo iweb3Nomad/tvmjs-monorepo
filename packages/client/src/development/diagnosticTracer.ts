@@ -11,6 +11,7 @@ import {
   extractEnergyDeficit,
 } from './diagnosticErrors.ts'
 import { TraceBudget } from './traceBudget.ts'
+import { TraceTimeoutError } from './traceErrors.ts'
 
 import type { ExecResult, Message, StepSummary, TVMResult } from '@tvmjs/tvm'
 import type { VM } from '@tvmjs/vm'
@@ -775,7 +776,7 @@ export class DiagnosticTracer {
 
   private checkDeadline(): void {
     if (Date.now() > this.deadline) {
-      throw new Error('trace execution timeout')
+      throw new TraceTimeoutError()
     }
   }
 

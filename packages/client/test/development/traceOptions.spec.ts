@@ -15,12 +15,7 @@ describe('trace options validation', () => {
         disableStack: true,
         disableStorage: true,
         timeout: '5s',
-        tracer: 'diagnostic',
-        tracerConfig: {
-          includeCalls: false,
-          maxCallFrames: 64,
-          maxReturnDataBytes: 1024,
-        },
+        tracer: 'structLogger',
       }),
     ).toEqual({
       limit: Number.MAX_SAFE_INTEGER,
@@ -28,12 +23,7 @@ describe('trace options validation', () => {
       disableStack: true,
       disableStorage: true,
       timeout: 5000,
-      tracer: 'diagnostic',
-      tracerConfig: {
-        includeCalls: false,
-        maxCallFrames: 64,
-        maxReturnDataBytes: 1024,
-      },
+      tracer: 'structLogger',
     })
     expect(parseTraceOptions({ tracer: 'structLogger' })).toEqual({
       tracer: 'structLogger',

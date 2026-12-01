@@ -16,7 +16,7 @@ const CODE = '0x600160005500'
 const extraKey = utils.accounts.generateAccount().privateKey.toLowerCase()
 
 describe('trace resource errors over HTTP', () => {
-  it('returns an explicit error without partial data and cannot raise the node budget through RPC', async () => {
+  it('returns the budget error reason without partial trace data', async () => {
     const node = await TronNode.create({ runtime: { maxTraceBytes: 65536 } })
     const provider = new TronProvider(node)
     const { privateKeys } = await node.admin.accounts()
@@ -48,18 +48,16 @@ describe('trace resource errors over HTTP', () => {
           jsonrpc: '2.0',
           id: 1,
           method: 'debug_traceTransaction',
-          params: [
-            `0x${tx.txID}`,
-            { limit: 0, timeout: '1m', maxTraceBytes: Number.MAX_SAFE_INTEGER },
-          ],
+          params: [`0x${tx.txID}`, { limit: 0, timeout: '1m' }],
         }),
       })
       const reply = (await response.json()) as {
         result?: unknown
-        error: { code: number; message: string }
+        error: { code: number; message: string; data: { reason: string } }
       }
       assert.strictEqual(reply.error.code, -32000)
       assert.strictEqual(reply.error.message, 'trace size limit exceeded')
+      assert.strictEqual(reply.error.data.reason, 'BUDGET')
       assert.notProperty(reply, 'result')
       assert.deepEqual(await nodeCore(node).stateManager.getStateRoot(), root)
       assert.isFalse((await node.debug.traceTransaction(tx.txID, { disableMemory: true })).failed)
@@ -219,9 +217,25 @@ describe('namespaced development APIs', () => {
         if (readingSnapshot) throw new Error('trace storage unavailable')
         return getStorage(...args)
       })
-    const replay = vi.spyOn(core.vm, 'shallowCopy').mockResolvedValueOnce(copy)
+    const replay = vi.spyOn(core.vm, 'shallowCopy').mockResolvedValue(copy)
     try {
       await rejects(node.debug.traceTransaction(txid), /trace storage unavailable/)
+      readingSnapshot = false
+      const response = await fetch(`${started.url}/tre`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'debug_traceTransaction',
+          params: [`0x${txid}`],
+        }),
+      })
+      assert.deepEqual((await response.json()).error, {
+        code: -32000,
+        message: 'trace replay failed',
+        data: { reason: 'REPLAY' },
+      })
       assert.deepEqual(await head(), block)
       assert.deepEqual(await state(), before)
     } finally {
@@ -760,6 +774,19 @@ describe('namespaced development APIs', () => {
   it('rejects malformed trace options at direct, provider and HTTP boundaries', async () => {
     const txid = 'ab'.repeat(32)
     const cases: [unknown, RegExp][] = [
+      [{ timeoutMs: 100 }, /unknown trace option: timeoutMs/],
+      [{ maxTraceBytes: Number.MAX_SAFE_INTEGER }, /unknown trace option: maxTraceBytes/],
+      // cspell:disable-next-line
+      [{ tracerConfg: {} }, /unknown trace option: tracerConfg/],
+      [{ maxCallFrames: 1 }, /unknown trace option: maxCallFrames/],
+      [
+        { tracer: 'diagnostic', tracerConfig: { maxFrames: 1 } },
+        /unknown tracerConfig option: maxFrames/,
+      ],
+      [{ tracer: 'diagnostic', limit: 1 }, /limit is only supported when tracer is "structLogger"/],
+      [{ tracer: 'diagnostic', disableMemory: true }, /disableMemory is only supported/],
+      [{ tracer: 'diagnostic', disableStorage: false }, /disableStorage is only supported/],
+      [{ tracer: 'diagnostic', disableStack: false }, /disableStack is only supported/],
       [null, /trace options must be an object/],
       [[], /trace options must be an object/],
       ['abc', /trace options must be an object/],
