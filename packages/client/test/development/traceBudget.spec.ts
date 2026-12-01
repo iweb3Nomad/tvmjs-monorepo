@@ -33,6 +33,24 @@ async function transaction(code: string, maxTraceBytes?: number) {
 }
 
 describe('debug trace allocation budget', () => {
+  it('admits one active trace and 32 waiters per node and frees their slots on failure', async () => {
+    const { node, provider, txid } = await transaction('00')
+    const missingId = '00'.repeat(32)
+    const lookups = Array.from({ length: 33 }, () =>
+      expect(node.debug.traceTransaction(missingId)).rejects.toThrow('not found'),
+    )
+    const overflow = provider.request({
+      method: 'debug_traceTransaction',
+      params: [txid, { tracer: 'diagnostic' }],
+    })
+    await Promise.all([...lookups, expect(overflow).rejects.toThrow('trace queue full')])
+
+    const retries = await Promise.all(
+      Array.from({ length: 33 }, () => node.debug.traceTransaction(txid)),
+    )
+    for (const trace of retries) assert.isFalse(trace.failed)
+  })
+
   it('aborts the large-memory loop under the default budget before timeout and supports disabling memory', async () => {
     // Allocate 256 KiB, then execute many cheap steps against the same memory.
     const code = `6001630003ffff53${'600050'.repeat(100)}00`

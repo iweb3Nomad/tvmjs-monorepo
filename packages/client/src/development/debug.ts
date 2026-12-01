@@ -481,9 +481,12 @@ async function traceDiagnostic(
   }
 }
 
+const MAX_QUEUED_TRACES = 32
+
 export function createDebugApi(node: NodeCore): DebugApi {
   // The API is shared per node. Concurrent replays would each allocate a VM and trace budget.
   const traceLock = new Lock()
+  let activeAndQueuedTraces = 0
   function traceTransactionApi(
     txid: string,
     options?: StructLoggerTraceOptions,
@@ -502,6 +505,8 @@ export function createDebugApi(node: NodeCore): DebugApi {
   ): Promise<TransactionTrace | TransactionDiagnosticTrace> {
     const parsedOptions = parseTraceOptions(options)
     const id = transactionHash(txid).slice(2)
+    if (activeAndQueuedTraces >= 1 + MAX_QUEUED_TRACES) throw new Error('trace queue full')
+    activeAndQueuedTraces++
     await traceLock.acquire()
     try {
       const { record, vmCopy } = await node.withWriteLock(async () => {
@@ -518,6 +523,7 @@ export function createDebugApi(node: NodeCore): DebugApi {
       }
       return await traceTransaction(vmCopy, record, node.runtime.maxTraceBytes, parsedOptions)
     } finally {
+      activeAndQueuedTraces--
       traceLock.release()
     }
   }

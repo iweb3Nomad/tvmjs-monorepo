@@ -530,7 +530,7 @@ curl http://127.0.0.1:9090/tre \
 
 Programmatic script example: see [examples/diagnoseTransaction.ts](./examples/diagnoseTransaction.ts).
 
-Each node runs one transaction trace at a time across HTTP, provider and direct API calls. Requests for either tracer wait in arrival order before creating a VM copy. The trace timeout covers replay, so total response time can include additional time in the queue. Mining can continue during replay.
+Each node runs one transaction trace at a time and accepts up to 32 waiting requests across HTTP, provider and direct API calls. Both tracers share this FIFO queue. When the queue is full, new requests receive `trace queue full` (JSON-RPC `-32000`) and can retry after a slot opens. Each request creates its VM copy when its turn begins. The trace timeout covers replay, so total response time can include additional time in the queue. Mining can continue during replay.
 
 Each trace has a default 32 MiB allocation budget, configurable at node startup with `runtime.maxTraceBytes`. Before copying data, the tracer charges conservative estimates for step objects, hex memory and stack words, storage snapshots, nested-frame bookkeeping and the encoded return value. Charges are cumulative and not refunded. Exceeding the budget aborts replay, discards its writes and returns `trace size limit exceeded` (HTTP JSON-RPC `-32000`), without a partial trace. This estimate is not an exact JavaScript heap limit and does not cover VM execution memory or transport serialization. Disabling memory/stack/storage capture or setting a positive step limit reduces trace allocations; neither `limit: 0` nor a longer timeout bypasses the budget.
 
