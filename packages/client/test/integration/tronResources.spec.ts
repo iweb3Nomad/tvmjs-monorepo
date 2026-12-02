@@ -117,10 +117,15 @@ describe('Proposal 97 resource execution', () => {
       }
     })
 
-    it.each([0, 1])(
-      `transfers ${resource} usage with its remaining window, optimized=%s`,
-      async (optimized) => {
-        const f = await fixture(true, {
+    it.each([
+      [false, 0],
+      [false, 1],
+      [true, 0],
+      [true, 1],
+    ] as const)(
+      `transfers ${resource} usage with its remaining window, P97=%s, optimized=%s`,
+      async (hardened, optimized) => {
+        const f = await fixture(hardened, {
           allowCancelAllUnfreezeV2: optimized,
           totalNetLimit: 10_000,
           totalEnergyCurrentLimit: 10_000,

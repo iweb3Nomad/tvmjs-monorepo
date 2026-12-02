@@ -312,16 +312,8 @@ export class MerklePatriciaTrie {
         ) {
           return
         }
-        let ops: BatchDBOp[] = []
-        if (this._opts.useNodePruning) {
-          ops = this._createPruneDeleteOps(stack)
-        }
-        // then update
-        await this._updateNode(appliedKey, value, remaining, stack)
-        if (this._opts.useNodePruning) {
-          // Only after updating the node it is possible to delete the keyHashes
-          await this._executeSafePruneOps(ops)
-        }
+        const pruneOps = this._opts.useNodePruning ? this._createPruneDeleteOps(stack) : []
+        await this._updateNode(appliedKey, value, remaining, stack, pruneOps)
       }
       await this.persistRoot()
     } finally {
@@ -715,8 +707,8 @@ export class MerklePatriciaTrie {
     value: Uint8Array,
     keyRemainder: Nibbles,
     stack: MPTNode[],
+    opStack: BatchDBOp[] = [],
   ): Promise<void> {
-    const opStack: BatchDBOp[] = []
     const lastNode = stack.pop()
     if (!lastNode) {
       throw EthereumJSErrorWithoutCode('Stack underflow')

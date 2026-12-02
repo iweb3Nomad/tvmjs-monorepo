@@ -412,6 +412,7 @@ export function createSealedCliqueBlock(
     sealedCliqueBlock.header['_consensusFormatValidation']()
   }
   if (opts.freeze ?? true) {
+    for (const tx of sealedCliqueBlock.transactions) Object.freeze(tx)
     Object.freeze(sealedCliqueBlock.header)
     Object.freeze(sealedCliqueBlock)
   }

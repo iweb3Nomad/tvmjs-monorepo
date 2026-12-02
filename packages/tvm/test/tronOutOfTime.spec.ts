@@ -431,10 +431,15 @@ describe('java-tron OUT_OF_TIME: deployment carrying contract hash fields', () =
     assertWholeTransactionFailed(result, 'CPU timeout for contract hash fields')
   })
 
-  it('keeps REVERT', async () => {
-    const result = await create(hexToBytes('0x60006000fd'))
-    assert.strictEqual(result.execResult.exceptionError?.error, TVMError.errorMessages.REVERT)
-  })
+  it.each([false, true])(
+    'keeps constructor revert data beginning with 0xef, hash fields=%s',
+    async (contractHashFields) => {
+      const result = await create(hexToBytes('0x60ef60005360016000fd'), { contractHashFields })
+      assert.strictEqual(result.execResult.exceptionError?.error, TVMError.errorMessages.REVERT)
+      assert.deepEqual(result.execResult.returnValue, Uint8Array.of(0xef))
+      assert.isTrue(result.execResult.executionGasUsed < GAS_LIMIT)
+    },
+  )
 
   it('keeps an unaffordable code deposit as out of energy', async () => {
     // returns 1,000 bytes of code: 200,000 Energy of deposit against a 30,000 limit

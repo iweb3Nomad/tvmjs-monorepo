@@ -646,17 +646,21 @@ describe('debug_traceTransaction diagnostic tracer', () => {
       utils.accounts.generateAccount().address.base58,
     ) as string
     const killerB = TronWeb.address.toHex(utils.accounts.generateAccount().address.base58) as string
+    const wrapper = TronWeb.address.toHex(utils.accounts.generateAccount().address.base58) as string
     await node.tre.setAccountCode(beneficiaryA, `73${beneficiaryC.slice(-40)}ff`)
     await node.tre.setAccountCode(killerB, `73${beneficiaryA.slice(-40)}ff`)
+    await node.tre.setAccountCode(wrapper, callChildCode(killerB, '5000'))
     const ootTx = await runContract(
-      callChildCode(beneficiaryA, `50${callChildCode(killerB, '5000')}`),
+      callChildCode(beneficiaryA, `50${callChildCode(wrapper, '5000')}`),
     )
     const ootDiag = await node.debug.traceTransaction(ootTx.txid, { tracer: 'diagnostic' })
     assert.strictEqual(ootDiag.status, 'FAILED')
     assert.strictEqual(ootDiag.code, 'OUT_OF_TIME')
     assert.strictEqual(ootDiag.failure?.category, 'OUT_OF_TIME')
     assert.strictEqual(ootDiag.failure?.scope, 'whole_transaction_abort')
-    assert.strictEqual(ootDiag.failure?.location.depth, 2)
+    assert.strictEqual(ootDiag.failure?.location.depth, 3)
+    assert.strictEqual(ootDiag.metrics.failedInternalCalls, 2)
+    assert.strictEqual(ootDiag.failure?.location.codeAddress, killerB)
     assert.strictEqual(ootDiag.failure?.location.contract, killerB)
     assert.strictEqual(ootDiag.failure?.location.opcode, 'SELFDESTRUCT')
     assert.include(ootDiag.failure?.detail ?? '', 'selfdestructed beneficiary')
@@ -669,7 +673,9 @@ describe('debug_traceTransaction diagnostic tracer', () => {
     assert.strictEqual(ootDiag.calls[1].status, 'SUCCESS')
     assert.isUndefined(ootDiag.calls[1].errorCode)
     assert.isTrue(ootDiag.calls[1].revertedByAncestor)
-    assert.strictEqual(ootDiag.calls[2].to, killerB)
+    assert.strictEqual(ootDiag.calls[2].to, wrapper)
+    assert.strictEqual(ootDiag.calls[3].to, killerB)
+    assert.strictEqual(ootDiag.calls[3].status, 'FAILED')
     assert.strictEqual(ootDiag.calls[2].status, 'FAILED')
     assert.strictEqual(ootDiag.calls[2].errorCode, 'OUT_OF_TIME')
     assert.isTrue(ootDiag.calls[2].revertedByAncestor)

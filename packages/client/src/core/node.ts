@@ -1349,7 +1349,7 @@ export class NodeCore {
     // (100−p)/p share of the caller's limit below 100, nothing at 100 — each
     // leg capped by stake and, after the Energy limit fork, by the per-call limit
     const meta =
-      params.create === true || params.to === undefined
+      params.plainTransfer === true || params.create === true || params.to === undefined
         ? undefined
         : this.getContractMeta(params.to)
     const origin =

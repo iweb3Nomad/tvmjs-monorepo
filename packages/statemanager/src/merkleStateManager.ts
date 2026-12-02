@@ -1162,7 +1162,16 @@ export class MerkleStateManager implements StateManagerInterface {
     copy._tokenIdsByRoot = new Map()
     const currentRootHex = bytesToHex(copy._trie.root())
     const currentCached = this._tokenIdsByRoot.get(currentRootHex)
-    if (currentCached !== undefined) {
+    if (
+      this._checkpointCount === 0 &&
+      copy._tokenIdsIsComplete &&
+      this._caches?.account === undefined
+    ) {
+      // Uncached account writes already belong to the trie root, even before flush().
+      const registrations = new Map(copy._tokenIds)
+      for (const [id, value] of copy._tokenIdsCache) registrations.set(id, value)
+      copy._cacheTokenIdsForRoot(currentRootHex, registrations)
+    } else if (currentCached !== undefined) {
       copy._cacheTokenIdsForRoot(currentRootHex, new Map(currentCached))
     } else if (copy._tokenIdsIsComplete && this._checkpointCount === 0) {
       copy._cacheTokenIdsForRoot(currentRootHex, new Map(copy._tokenIds))

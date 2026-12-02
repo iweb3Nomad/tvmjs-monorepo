@@ -58,15 +58,33 @@ import type {
 const debugGas = debugDefault('tvm:gas')
 // Legacy and TRON opcodes whose names or stack effects differ from the EOF table.
 const legacyStackInputs: Readonly<Record<string, number>> = {
+  CLZ: 1,
+  KECCAK256: 2,
   CODESIZE: 0,
+  CODECOPY: 3,
+  EXTCODESIZE: 1,
+  EXTCODECOPY: 4,
+  EXTCODEHASH: 1,
   DIFFICULTY: 0,
+  JUMP: 1,
+  JUMPI: 2,
+  JUMPDEST: 0,
   PC: 0,
   GAS: 0,
+  BLOBHASH: 1,
   BLOBBASEFEE: 0,
+  CALLTOKEN: 8,
   CALLTOKENVALUE: 0,
   CALLTOKENID: 0,
   TOKENBALANCE: 2,
   ISCONTRACT: 1,
+  CREATE: 3,
+  CREATE2: 4,
+  CALL: 7,
+  CALLCODE: 7,
+  DELEGATECALL: 6,
+  STATICCALL: 6,
+  SELFDESTRUCT: 1,
 }
 const TRON_ADDRESS_PREFIX_WORD = 0x41n << 160n
 
@@ -700,6 +718,7 @@ export class Interpreter {
       codeAddress: this._env.codeAddress,
       memoryWordCount: memorySize,
       stackLength: stack.length,
+      expandedMemoryWordCount: this._runState.memoryWordCount,
       stackInputs:
         stackDelta[code]?.name === opcodeInfo.fullName
           ? stackDelta[code].inputs

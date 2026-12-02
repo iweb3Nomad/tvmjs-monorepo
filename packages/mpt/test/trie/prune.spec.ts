@@ -11,6 +11,7 @@ import { assert, describe, expect, it } from 'vitest'
 
 import { MerklePatriciaTrie, createMPT, isRawMPTNode } from '../../src/index.ts'
 
+import type { PrefixedHexString } from '@tvmjs/util'
 import type { BranchMPTNode } from '../../src/index.ts'
 
 describe('Pruned trie tests', () => {
@@ -614,7 +615,7 @@ describe('Pruned trie tests', () => {
       const reference = new MerklePatriciaTrie({ useKeyHashing: false })
       const sharedVal = new Uint8Array(40).fill(0x07)
       const smallVal = utf8ToBytes('a')
-      const entries: [string, Uint8Array][] = [
+      const entries: [PrefixedHexString, Uint8Array][] = [
         ['0x000110', sharedVal],
         ['0x000210', smallVal],
         ['0x010210', sharedVal],
@@ -634,6 +635,23 @@ describe('Pruned trie tests', () => {
       assert.isTrue(equalsBytes(val!, sharedVal), '0x010210 value should match')
       assert.isNull(await trie.get(hexToBytes('0x000110')), '0x000110 should be deleted')
       assert.isTrue(await trie.verifyPrunedIntegrity(), 'trie should pass pruned integrity check')
+    })
+
+    it('preserves both subtrees when an insertion splits a shared extension', async () => {
+      const trie = new MerklePatriciaTrie({ useNodePruning: true, useKeyHashing: false })
+      const first = new Uint8Array(40).fill(1)
+      const second = new Uint8Array(40).fill(2)
+      const entries: [PrefixedHexString, Uint8Array][] = [
+        ['0x0000', first],
+        ['0x0010', second],
+        ['0x1000', first],
+        ['0x1010', second],
+        ['0x0100', second],
+      ]
+      for (const [key, value] of entries) await trie.put(hexToBytes(key), value)
+      for (const [key, value] of entries)
+        assert.deepEqual(await trie.get(hexToBytes(key), true), value)
+      assert.isTrue(await trie.verifyPrunedIntegrity())
     })
 
     it('should not delete shared intermediate branch/extension node during branch collapse', async () => {

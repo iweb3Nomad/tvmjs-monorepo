@@ -32,6 +32,15 @@ describe('TVM stepSummary event', () => {
     }
   })
 
+  it('reports the operand count for legacy opcodes missing from the EOF table', async () => {
+    const tvm = await createTVM()
+    const inputs: (number | undefined)[] = []
+    tvm.events.on('stepSummary', (step) => inputs.push(step.stackInputs))
+    // KECCAK256(0, 0), EXTCODESIZE(hash), STOP
+    await tvm.runCode({ code: Uint8Array.of(0x60, 0, 0x60, 0, 0x20, 0x3b, 0) })
+    assert.deepEqual(inputs, [0, 0, 2, 1, 0])
+  })
+
   it('still populates stack on the legacy step event when subscribed', async () => {
     const tvm = await createTVM()
     const spy = vi.spyOn(Stack.prototype, 'getStack')

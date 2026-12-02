@@ -108,6 +108,17 @@ describe('captured Java P96 VM results through native client calls, receipts and
           assert.strictEqual(trace.failed, expected.result !== 'SUCCESS')
           assert.strictEqual(BigInt(trace.gas), BigInt(expected.energy))
           assert.strictEqual(trace.returnValue, expected.returnValue)
+          if (expected.detail === 'CPU timeout for modExp executing') {
+            const diagnostic = await node.debug.traceTransaction(transaction.txID, {
+              tracer: 'diagnostic',
+            })
+            const modExp = diagnostic.calls.find((frame) => frame.precompile)
+            assert.exists(modExp)
+            assert.strictEqual(modExp!.errorCode, 'OUT_OF_TIME')
+            assert.strictEqual(diagnostic.energy.precompile, modExp!.energyUsed)
+            assert.isTrue(BigInt(diagnostic.energy.precompile) > 0n)
+            assert.isTrue(BigInt(diagnostic.energy.memory) > 0n)
+          }
           assert.deepEqual(await core.stateManager.getStateRoot(), root)
           if (expected.detail !== null)
             assert.strictEqual(TronWeb.toUtf8(info.resMessage!), expected.detail)

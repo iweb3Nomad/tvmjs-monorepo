@@ -172,6 +172,21 @@ describe('captured Java guards through broadcast, receipt and trace', () => {
           assert.strictEqual(trace.failed, expected.result !== 'SUCCESS')
           assert.strictEqual(BigInt(trace.gas), BigInt(expected.energy))
           assert.strictEqual(trace.returnValue, expected.returnValue)
+          if (
+            vector.kind === 'create' &&
+            expected.result !== 'SUCCESS' &&
+            expected.result !== 'REVERT' &&
+            expected.returnValue.length > 0
+          ) {
+            const diagnostic = await node.debug.traceTransaction(transaction.txID, {
+              tracer: 'diagnostic',
+            })
+            assert.strictEqual(diagnostic.returnValue, expected.returnValue)
+            assert.isUndefined(diagnostic.failure?.revert)
+            assert.isUndefined(diagnostic.calls[0].decodedRevert)
+            assert.strictEqual(diagnostic.calls[0].createdAddress, target)
+            assert.strictEqual(diagnostic.failure?.location.codeAddress, target)
+          }
           assert.deepEqual(await core.stateManager.getStateRoot(), root)
         } finally {
           await node.tre.blockTime(0)

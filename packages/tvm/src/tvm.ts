@@ -795,7 +795,11 @@ export class TVM implements TVMInterface {
 
     // TRON charges code deposit Energy without an EIP-170 runtime size limit.
     if (totalGas <= message.gasLimit) {
-      if (this.common.isActivatedEIP(3541) && result.returnValue[0] === FORMAT) {
+      if (
+        !result.exceptionError &&
+        this.common.isActivatedEIP(3541) &&
+        result.returnValue[0] === FORMAT
+      ) {
         if (!this.common.isActivatedEIP(3540)) {
           result = { ...result, ...INVALID_BYTECODE_RESULT(message.gasLimit) }
         } else if (

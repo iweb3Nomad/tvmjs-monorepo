@@ -10,6 +10,17 @@ const PENDING = KNOWN + 1n
 const COPIED = 2n ** 63n - 1n
 const accountWith = (id: bigint) => createAccount({ asset: { [tokenIdToKey(id)]: 5n } })
 
+it('restores token registrations for uncached writes copied before flush', async () => {
+  const state = new MerkleStateManager()
+  await state.putAccount(owner, accountWith(KNOWN))
+  const copy = state.shallowCopy()
+  const firstRoot = await state.getStateRoot()
+  await copy.putAccount(other, accountWith(COPIED))
+  await copy.setStateRoot(firstRoot)
+  assert.isTrue(await copy.tokenIdExists(KNOWN))
+  assert.isFalse(await copy.tokenIdExists(COPIED))
+})
+
 for (const cached of [false, true]) {
   describe(`Merkle token registry copies, account cache=${cached}`, () => {
     const createState = () => new MerkleStateManager({ caches: cached ? new Caches() : undefined })

@@ -693,7 +693,14 @@ describe.each(['provider', 'http'] as const)('transaction finalization through %
   it('does not prepare energy for plain TRX transfers', async () => {
     const f = await fixture(0, { chainParameters: { forbidTransferToContract: 0 } })
     try {
-      const contract = await f.deploy(init('00'))
+      const contract = await f.deploy(init('00'), { consume_user_resource_percent: 0 })
+      await f.commit(
+        await f.request<TronTransaction>('wallet/freezebalancev2', {
+          owner_address: f.owner,
+          frozen_balance: 1_000_000,
+          resource: 'ENERGY',
+        }),
+      )
       const core = nodeCore(f.node)
       const addresses = [f.owner, f.beneficiary, contract.address].map(parseTronAddress)
       const before = addresses.map((address) => core.energyUsedAt(address))
@@ -708,6 +715,7 @@ describe.each(['provider', 'http'] as const)('transaction finalization through %
         const info = await f.commit(tx, 1)
         assert.strictEqual(info.id, tx.txID)
         assert.isUndefined(info.result)
+        assert.strictEqual(core.stakedEnergyUsedOf(addresses[0]), 0)
         assert.deepEqual(
           addresses.map((address) => core.energyUsedAt(address)),
           before,

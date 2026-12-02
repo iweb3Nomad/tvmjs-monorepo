@@ -193,6 +193,7 @@ interface ActiveFrame {
   codeAddress?: string
   steps: number
   lastPreGasMemoryWords: bigint
+  expandedMemoryWords: bigint
   lastStep?: StepSnapshot
   lastDirectChild?: ChildOutcome
   fatalChild?: RecordedFailure
@@ -769,9 +770,9 @@ export class DiagnosticTracer {
       codeAddress,
       steps: 0,
       lastPreGasMemoryWords: 0n,
+      expandedMemoryWords: 0n,
     }
     this.activeStack.push(frame)
-    this.lastAbortedFrame = frame
   }
 
   private checkDeadline(): void {
@@ -791,6 +792,7 @@ export class DiagnosticTracer {
     if (frame !== undefined) {
       frame.steps++
       frame.lastPreGasMemoryWords = step.memoryWordCount
+      frame.expandedMemoryWords = step.expandedMemoryWordCount ?? step.memoryWordCount
       frame.lastStep = {
         pc: step.pc,
         opcode: step.opcode.name,
@@ -833,19 +835,12 @@ export class DiagnosticTracer {
 
   readonly onAfterMessage = (result: TVMResult): void => {
     this.checkDeadline()
-    // Finalize all aborted frames together so the deepest frame remains the error location.
-    if (result.execResult.exceptionError?.error === 'CPU timeout') return
     const frame = this.activeStack.pop()
     if (frame === undefined) return
     const parent = this.activeStack[this.activeStack.length - 1]
-    if (parent === undefined) {
-      this.lastAbortedFrame = undefined
-    } else {
-      this.lastAbortedFrame = parent
-    }
-
     const { execResult } = result
     const err = execResult.exceptionError
+    const timedOut = err?.error === 'CPU timeout'
     // TVM sets message.isCompiled during _loadCode() after beforeMessage, so read it here.
     const isPrecompile = frame.message.isCompiled
 
@@ -854,8 +849,10 @@ export class DiagnosticTracer {
       callEntry.precompile = isPrecompile
       callEntry.energyUsed = execResult.executionGasUsed.toString()
       callEntry.steps = frame.steps
-      if (result.createdAddress !== undefined) {
-        callEntry.createdAddress = toTronHex(result.createdAddress)
+      const createdAddress =
+        result.createdAddress ?? (timedOut && frame.to === undefined ? frame.message.to : undefined)
+      if (createdAddress !== undefined) {
+        callEntry.createdAddress = toTronHex(createdAddress)
       }
     }
 
@@ -865,6 +862,11 @@ export class DiagnosticTracer {
       const runState = execResult.runState
       if (err?.error === 'out of gas') {
         this.memoryEnergy += memoryCostOfWords(frame.lastPreGasMemoryWords, this.vm)
+      } else if (timedOut) {
+        // A transaction timeout unwinds after the opcode (or its child) started executing.
+        this.memoryEnergy += memoryCostOfWords(frame.expandedMemoryWords, this.vm)
+        const memBytes = frame.expandedMemoryWords * 32n
+        if (memBytes > this.peakMemoryBytes) this.peakMemoryBytes = memBytes
       } else if (runState !== undefined) {
         this.memoryEnergy += runState.highestMemCost
         const memBytes = runState.memoryWordCount * 32n
@@ -874,10 +876,21 @@ export class DiagnosticTracer {
       }
     }
 
+    if (timedOut) {
+      // afterMessage unwinds from the deepest frame to the transaction root.
+      this.lastAbortedFrame ??= frame
+      if (parent !== undefined) this.failedInternalCalls++
+      if (callEntry !== undefined) {
+        callEntry.status = 'FAILED'
+        callEntry.errorCode = 'OUT_OF_TIME'
+        callEntry.errorMessage = err.error
+      }
+      return
+    }
     if (err !== undefined) {
       const classified = classifyTVMError(err)
       const location = this.resolveFailingLocation(frame, result)
-      const wantsRevertDecode = classified.code === 'REVERT' || execResult.returnValue.length > 0
+      const wantsRevertDecode = classified.code === 'REVERT'
       if (wantsRevertDecode) {
         const capturedBytes = Math.min(execResult.returnValue.length, this.maxReturnDataBytes)
         // Reserve budget before allocating hex strings, decoded text and copied fingerprint.
@@ -1001,9 +1014,8 @@ export class DiagnosticTracer {
 
   private resolveFailingLocation(frame: ActiveFrame, result: TVMResult): DiagnosticLocation {
     const runState = result.execResult.runState
-    const contract =
-      frame.to ??
-      (result.createdAddress === undefined ? undefined : toTronHex(result.createdAddress))
+    const address = result.createdAddress ?? frame.message.to
+    const contract = frame.to ?? (address === undefined ? undefined : toTronHex(address))
     const codeAddress = frame.codeAddress ?? contract
     let pc = frame.lastStep?.pc
     let opcode = frame.lastStep?.opcode
@@ -1056,35 +1068,13 @@ export class DiagnosticTracer {
 
     const finalReturnBytes = Math.min(execResult.returnValue.length, this.maxReturnDataBytes)
     const needsFinalizeDecode =
-      execResult.exceptionError !== undefined &&
-      (execResult.exceptionError.error === 'CPU timeout' || this.topLevelFailure === undefined) &&
-      (execResult.exceptionError.error === 'revert' || execResult.returnValue.length > 0)
+      execResult.exceptionError?.error === 'revert' && this.topLevelFailure === undefined
     // Reserve return-data budget before decoding or formatting the final return payload.
     this.budget.reserve(
       finalReturnBytes * (needsFinalizeDecode ? 8 : 4) + (needsFinalizeDecode ? 256 : 0),
     )
 
-    // Propagate ancestor reversion status and mark only active (un-popped) frames on OUT_OF_TIME.
     const abortedByOutOfTime = execResult.exceptionError?.error === 'CPU timeout'
-    if (abortedByOutOfTime) {
-      for (const active of this.activeStack) {
-        if (active.callIndex !== undefined) {
-          const callEntry = this.calls[active.callIndex]
-          if (callEntry !== undefined) {
-            callEntry.steps = active.steps
-            callEntry.status = 'FAILED'
-            callEntry.energyUsed = active.depth === 1 ? totalUsed.toString() : callEntry.energyLimit
-            if (callEntry.errorCode === undefined) {
-              callEntry.errorCode = 'OUT_OF_TIME'
-              callEntry.errorMessage = execResult.exceptionError?.error
-            }
-          }
-        }
-      }
-      if (this.lastAbortedFrame !== undefined && this.lastAbortedFrame.depth > 1) {
-        this.failedInternalCalls++
-      }
-    }
 
     if (this.calls.length > 0) {
       for (const call of this.calls) {
@@ -1108,19 +1098,7 @@ export class DiagnosticTracer {
         const abortedFrame = this.lastAbortedFrame
         const location: DiagnosticLocation =
           abortedFrame !== undefined
-            ? {
-                ...(abortedFrame.to === undefined ? {} : { contract: abortedFrame.to }),
-                ...(abortedFrame.codeAddress === undefined
-                  ? {}
-                  : { codeAddress: abortedFrame.codeAddress }),
-                ...(abortedFrame.lastStep === undefined
-                  ? {}
-                  : { pc: abortedFrame.lastStep.pc, opcode: abortedFrame.lastStep.opcode }),
-                depth: abortedFrame.depth,
-                ...(abortedFrame.callIndex === undefined
-                  ? {}
-                  : { callIndex: abortedFrame.callIndex }),
-              }
+            ? this.resolveFailingLocation(abortedFrame, { execResult })
             : { depth: 1 }
         if (abortedFrame !== undefined && abortedFrame.callIndex !== undefined) {
           const callEntry = this.calls[abortedFrame.callIndex]
@@ -1135,9 +1113,6 @@ export class DiagnosticTracer {
           message: txError.error,
           ...(txError.detail === undefined ? {} : { detail: txError.detail }),
           location,
-          ...(execResult.returnValue.length > 0
-            ? { revert: decodeRevertData(execResult.returnValue, this.maxReturnDataBytes) }
-            : {}),
         }
         if (abortedFrame !== undefined && abortedFrame.depth > 1) {
           internalFailures.push({ ...failure })
@@ -1184,7 +1159,7 @@ export class DiagnosticTracer {
             message: classified.message,
             ...(txError.detail === undefined ? {} : { detail: txError.detail }),
             location: { depth: 1 },
-            ...(classified.code === 'REVERT' || execResult.returnValue.length > 0
+            ...(classified.code === 'REVERT'
               ? { revert: decodeRevertData(execResult.returnValue, this.maxReturnDataBytes) }
               : {}),
           }

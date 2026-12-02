@@ -186,6 +186,8 @@ export interface StepSummary {
   codeAddress: Address
   memoryWordCount: bigint
   stackLength: number
+  /** Memory size after the opcode's dynamic gas calculation, before the charge. */
+  expandedMemoryWordCount?: bigint
   /** Number of consumed operands when known for this opcode. */
   stackInputs?: number
   /** Destination PC when opcode is JUMPI (0x57). */

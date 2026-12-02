@@ -47,13 +47,18 @@ describe('[Header]: Clique PoA Functionality', () => {
     })
 
     it('seals the block and applies its freeze option to both block and header', () => {
-      const block = createSealedCliqueBlock({ header: { number: 1 } }, SIGNER_A.privateKey, {
-        common,
-        ...options,
-      })
+      const block = createSealedCliqueBlock(
+        { header: { number: 1 }, transactions: [{}] },
+        SIGNER_A.privateKey,
+        {
+          common,
+          ...options,
+        },
+      )
       assert.isTrue(cliqueSigner(block.header).equals(SIGNER_A.address))
       assert.strictEqual(Object.isFrozen(block.header), frozen)
       assert.strictEqual(Object.isFrozen(block), frozen)
+      assert.strictEqual(Object.isFrozen(block.transactions[0]), frozen)
     })
   })
 
