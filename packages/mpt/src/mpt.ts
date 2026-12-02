@@ -351,11 +351,11 @@ export class MerklePatriciaTrie {
         ops = this._createPruneDeleteOps(stack)
       }
       if (keyExists) {
-        await this._deleteNode(appliedKey, stack)
-      }
-      if (this._opts.useNodePruning) {
-        // Only after deleting the node it is possible to delete the keyHashes
-        await this._executeSafePruneOps(ops)
+        // Prune candidates for the replaced path are filtered together with the
+        // nodes _deleteNode removes, in a single safe-prune pass after the new root
+        // is set. Filtering them in a second pass would see shared marks already
+        // expired by the first pass and delete nodes that are still referenced.
+        await this._deleteNode(appliedKey, stack, ops)
       }
       await this.persistRoot()
     } finally {
@@ -792,7 +792,11 @@ export class MerklePatriciaTrie {
    *
    * @private
    */
-  protected async _deleteNode(keyBytes: Uint8Array, stack: MPTNode[]): Promise<void> {
+  protected async _deleteNode(
+    keyBytes: Uint8Array,
+    stack: MPTNode[],
+    pruneOps: BatchDBOp[] = [],
+  ): Promise<void> {
     /**
      * Collapses a branch with one child into a simpler structure.
      * Parent can be: Branch (branch→branch), Extension (ext→branch), or null (branch is root).
@@ -848,11 +852,16 @@ export class MerklePatriciaTrie {
     let lastNode = stack.pop()
     if (lastNode === undefined) throw EthereumJSErrorWithoutCode('missing last node')
     let parentNode = stack.pop()
-    const opStack: BatchDBOp[] = []
+    // Seed with the caller's prune candidates so saveStack filters every
+    // candidate of this deletion in one safe-prune pass.
+    const opStack: BatchDBOp[] = [...pruneOps]
     let pathNibbles = bytesToNibbles(keyBytes)
 
     if (parentNode === undefined && lastNode instanceof LeafMPTNode) {
       this.root(this.EMPTY_TRIE_ROOT)
+      if (this._opts.useNodePruning && pruneOps.length > 0) {
+        await this._executeSafePruneOps(pruneOps)
+      }
       return
     }
 

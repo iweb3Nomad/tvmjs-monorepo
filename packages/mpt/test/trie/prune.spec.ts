@@ -605,6 +605,37 @@ describe('Pruned trie tests', () => {
       assert.strictEqual((trie['_db'].db as any)._database.size, 0, 'db should be empty')
     })
 
+    it('should not delete a shared leaf reached from different branches when del() collapses a branch', async () => {
+      // 0x000110 and 0x010210 sit under different branches but have the same
+      // remaining key path and value, so both branches reference one leaf node.
+      // Deleting 0x000110 used to prune that leaf in a second safe-prune pass
+      // after the first pass had already cleared its shared mark.
+      const trie = new MerklePatriciaTrie({ useNodePruning: true, useKeyHashing: false })
+      const reference = new MerklePatriciaTrie({ useKeyHashing: false })
+      const sharedVal = new Uint8Array(40).fill(0x07)
+      const smallVal = utf8ToBytes('a')
+      const entries: [string, Uint8Array][] = [
+        ['0x000110', sharedVal],
+        ['0x000210', smallVal],
+        ['0x010210', sharedVal],
+        ['0x010010', smallVal],
+      ]
+      for (const [key, value] of entries) {
+        await trie.put(hexToBytes(key), value)
+        await reference.put(hexToBytes(key), value)
+      }
+
+      await trie.del(hexToBytes('0x000110'))
+      await reference.del(hexToBytes('0x000110'))
+
+      assert.isTrue(equalsBytes(trie.root(), reference.root()), 'root should match unpruned trie')
+      const val = await trie.get(hexToBytes('0x010210'))
+      assert.isNotNull(val, '0x010210 should remain readable')
+      assert.isTrue(equalsBytes(val!, sharedVal), '0x010210 value should match')
+      assert.isNull(await trie.get(hexToBytes('0x000110')), '0x000110 should be deleted')
+      assert.isTrue(await trie.verifyPrunedIntegrity(), 'trie should pass pruned integrity check')
+    })
+
     it('should not delete shared intermediate branch/extension node during branch collapse', async () => {
       const trie = new MerklePatriciaTrie({ useNodePruning: true, useKeyHashing: false })
       const val44 = new Uint8Array(32).fill(0x44)
