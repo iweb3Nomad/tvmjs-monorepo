@@ -1214,6 +1214,8 @@ async function broadcastTransaction(node: NodeCore, params: HandlerParams): Prom
     if (error instanceof DuplicateTransactionError) {
       return broadcastError('DUP_TRANSACTION_ERROR', 'Dup transaction.')
     }
+    if (error instanceof TransactionRejectedError)
+      return broadcastError('CONTRACT_EXE_ERROR', error.message)
     throw error
   }
 }

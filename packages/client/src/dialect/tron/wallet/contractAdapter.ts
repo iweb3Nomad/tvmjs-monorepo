@@ -400,6 +400,7 @@ function adaptTriggerSmart(ctx: AdaptContext): AdaptResult {
       data: hexToBytes(`0x${String(value.data ?? '')}`),
       value: callValue,
       energyLimit,
+      feeLimitSun: feeLimit,
       tokenId: value.token_id !== undefined ? BigInt(value.token_id as string) : undefined,
       tokenValue:
         value.call_token_value !== undefined ? BigInt(value.call_token_value as string) : undefined,
@@ -527,6 +528,7 @@ function adaptCreateSmart(ctx: AdaptContext): AdaptResult {
       data: hexToBytes(`0x${bytecode}`),
       value: deployValue,
       energyLimit,
+      feeLimitSun: feeLimit,
       tokenId: value.token_id !== undefined ? BigInt(value.token_id as string) : undefined,
       tokenValue:
         value.call_token_value !== undefined ? BigInt(value.call_token_value as string) : undefined,

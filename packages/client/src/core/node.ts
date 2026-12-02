@@ -203,6 +203,8 @@ export interface CallResult {
 }
 
 export interface WriteParams extends CallParams {
+  /** Original fee limit in sun, including any fraction of one Energy unit. */
+  feeLimitSun?: bigint
   /** deploy: set create=true + deployAddress; `data` is the init code */
   create?: boolean
   /**
@@ -1336,14 +1338,16 @@ export class NodeCore {
     const callValue = params.value ?? 0n
     const spendable = senderBalance > callValue ? senderBalance - callValue : 0n
     const requested = params.energyLimit ?? this.configState.runtime.maxEnergyLimitForConstant
-    const stakeEnergyLeft = this.vmEnergyLeftOf(params.caller)
+    const fixedRatio = this.blocks.height() >= this.configState.runtime.energyLimitActivationBlock
+    const stakeV2 = this.configState.chainParameters.unfreezeDelayDays > 0
+    const callerStake = this.vmEnergyStake(params.caller)
+    const stakeEnergyLeft = callerStake.left
     const affordable = stakeEnergyLeft + spendable / energyFee
-    const callerLimit = requested < affordable ? requested : affordable
 
     // when the caller is not the contract's origin, the origin subsidises the
     // budget from its staked energy: everything at percent 0, a
     // (100−p)/p share of the caller's limit below 100, nothing at 100 — each
-    // leg capped by the origin's stake and its stated per-call limit
+    // leg capped by stake and, after the Energy limit fork, by the per-call limit
     const meta =
       params.create === true || params.to === undefined
         ? undefined
@@ -1351,13 +1355,27 @@ export class NodeCore {
     const origin =
       meta?.originAddress === undefined ? undefined : tronHexToAddress(meta.originAddress)
     const percent = meta?.consumeUserResourcePercent ?? 100
+    // A call without a creator uses the fixed caller formula on both sides of the fork.
+    const fixedCallerRatio = fixedRatio || (params.create !== true && origin === undefined)
+    let feeBudget = requested
+    if (!fixedCallerRatio && callerStake.balance > 0n) {
+      // VMActuator's pre-fork formula values unused frozen Energy in sun.
+      const feeLimit = params.feeLimitSun ?? requested * energyFee
+      const { balance, limit, left } = callerStake
+      const remainingSun = limit > 0n ? (balance * left) / limit : 0n
+      feeBudget =
+        remainingSun >= feeLimit
+          ? (limit * feeLimit) / balance
+          : left + (feeLimit - remainingSun) / energyFee
+    }
+    const callerLimit = feeBudget < affordable ? feeBudget : affordable
     const originShares =
       origin !== undefined && addressKey(origin) !== addressKey(params.caller) && percent < 100
     let creatorLimit = 0n
     if (originShares && origin !== undefined) {
-      const originLeft = this.vmEnergyLeftOf(origin)
+      const originLeft = this.vmEnergyStake(origin).left
       const originCap = BigInt(meta?.originEnergyLimit ?? 0)
-      const bounded = originLeft < originCap ? originLeft : originCap
+      const bounded = fixedRatio && originCap < originLeft ? originCap : originLeft
       if (percent <= 0) {
         creatorLimit = bounded
       } else {
@@ -1403,7 +1421,8 @@ export class NodeCore {
     if (
       params.plainTransfer !== true &&
       execResult.exceptionError === undefined &&
-      this.configState.chainParameters.unfreezeDelayDays > 0
+      stakeV2 &&
+      fixedCallerRatio
     ) {
       this.noteEnergyTime(params.caller)
       if (
@@ -1419,7 +1438,8 @@ export class NodeCore {
     if (
       energyUsed === 0n &&
       execResult.exceptionError === undefined &&
-      this.configState.chainParameters.unfreezeDelayDays > 0 &&
+      stakeV2 &&
+      fixedRatio &&
       origin !== undefined &&
       !origin.equals(params.caller) &&
       creatorLimit > 0n
@@ -1432,23 +1452,22 @@ export class NodeCore {
         this.increasedResource(origin, 'ENERGY', creatorLimit),
       )
     }
-    // the origin's share settles first, from its staked energy alone — a
-    // (100−p)/100 cut of the total, capped by its stake and per-call limit
+    // Stake 2.0 bills from the frozen Energy recorded by the fixed-ratio
+    // actuator. A pre-fork VM does not populate those receipt fields.
     let originEnergyUsage = 0n
     if (origin !== undefined && !origin.equals(params.caller) && energyUsed > 0n) {
       const share = (energyUsed * BigInt(100 - percent)) / 100n
-      const originLeft = this.vmEnergyLeftOf(origin)
+      const originLeft = stakeV2 && !fixedRatio ? 0n : this.vmEnergyStake(origin).left
       const originCap = BigInt(meta?.originEnergyLimit ?? 0)
+      const capByLimit = stakeV2 || fixedRatio
       originEnergyUsage = share
       if (originLeft < originEnergyUsage) originEnergyUsage = originLeft
-      if (originCap < originEnergyUsage) originEnergyUsage = originCap
+      if (capByLimit && originCap < originEnergyUsage) originEnergyUsage = originCap
       this.chargeStakedEnergy(origin, originEnergyUsage)
     }
     const callerUsed = energyUsed - originEnergyUsage
-    // staked energy covers the caller's part first; only the remainder burns
-    // TRX. The budget was capped by stake plus balance up front, so the fee
-    // part is payable in full
-    const energyFromStake = callerUsed < stakeEnergyLeft ? callerUsed : stakeEnergyLeft
+    const billableStake = stakeV2 && !fixedCallerRatio ? 0n : stakeEnergyLeft
+    const energyFromStake = callerUsed < billableStake ? callerUsed : billableStake
     if (energyUsed > 0n) {
       this.chargeStakedEnergy(params.caller, energyFromStake)
     }
@@ -1462,6 +1481,9 @@ export class NodeCore {
     if (sender === undefined) {
       energyFeeSun = 0n
     } else if (energyFeeSun > 0n) {
+      if (sender.balance < energyFeeSun) {
+        throw new TransactionRejectedError(`41${addressKey(params.caller)} insufficient balance`)
+      }
       sender.balance -= energyFeeSun
       this.routeFee(
         energyFeeSun,
@@ -3014,7 +3036,7 @@ export class NodeCore {
   }
 
   /** RepositoryImpl's VM budget uses whole-TRX weights even with Stake 2.0. */
-  private vmEnergyLeftOf(address: Address): bigint {
+  private vmEnergyStake(address: Address) {
     const record = this.accounts.get(addressKey(address))
     const balance =
       (record?.frozenV2?.energy ?? 0n) +
@@ -3038,7 +3060,7 @@ export class NodeCore {
           )
     }
     const left = limit - BigInt(this.stakedEnergyUsedOf(address))
-    return left > 0n ? left : 0n
+    return { balance, limit, left: left > 0n ? left : 0n }
   }
 
   /** bill staked bandwidth; false when the quota cannot cover the bytes */

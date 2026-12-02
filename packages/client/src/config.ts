@@ -177,7 +177,7 @@ export interface NodeRuntimeOptions {
   /** Estimated trace allocation budget in bytes. Minimum: 64 KiB; default: 32 MiB. */
   maxTraceBytes: number
   /**
-   * First block at which contract origin-energy-limit updates are available.
+   * Parent height activating fixed-ratio Energy budgets and contract origin-limit updates.
    * This is a startup hard-fork height, rather than a governance parameter.
    * A dev chain starts with the feature active; callers can move the height
    * forward to exercise the pre-fork REST behaviour.
@@ -482,7 +482,7 @@ export interface NodeRuntimeOverrides {
   maxEnergyLimitForConstant?: IntegerInput
   /** Safe integer allocation budget per trace. Minimum: 64 KiB; default: 32 MiB. */
   maxTraceBytes?: number
-  /** First block allowing origin-energy-limit updates. Default: 0 (active from startup). */
+  /** Parent height activating fixed-ratio Energy budgets and origin-limit updates. Default: 0. */
   energyLimitActivationBlock?: IntegerInput
   /** First block rejecting frozen-supply expiry overflow. Default: 0 (active from startup). */
   assetFrozenSupplyOverflowActivationBlock?: IntegerInput
