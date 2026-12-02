@@ -6,10 +6,12 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/)
 (modification: no type change headlines) and this project adheres to
 [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## 1.2.1
 
-- Prepare `1.2.1`, pinning `@tvmjs/common@1.3.0`, `@tvmjs/block@1.2.1`, `@tvmjs/mpt@1.0.3`, `@tvmjs/statemanager@1.3.0` and `@tvmjs/tvm@1.3.0`. Publish after those dependencies and before `@tvmjs/client@1.1.0`.
+- Pin `@tvmjs/common@1.3.0`, `@tvmjs/block@1.2.1`, `@tvmjs/mpt@1.0.3`, `@tvmjs/statemanager@1.3.0` and `@tvmjs/tvm@1.3.0`. Publish after those dependencies and before `@tvmjs/client@1.1.0`.
 - Copy supplied bloom bitvectors instead of retaining caller-owned mutable storage.
+
+## 1.2.0
 
 - Add an experimental java-tron RPC Client PoC that loads blocks, transactions, accounts,
   balances, code and storage for local read-only TVM execution, compares the result with

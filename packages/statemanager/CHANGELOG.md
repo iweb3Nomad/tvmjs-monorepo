@@ -6,16 +6,17 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/)
 (modification: no type change headlines) and this project adheres to
 [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## 1.3.0
 
 - Deep-copy nested account permissions in `SimpleStateManager` checkpoints and shallow copies so mutable keys, thresholds and weights cannot leak across rollback or branches. Pin `@tvmjs/util@1.3.0` for exact int64 permission serialization.
-
-### Release coordination for 1.3.0
 
 - Add `MerkleStateManager.adoptState()` to transfer an execution copy's account root and complete token registry into the receiving namespace without scanning accounts. Failed persistence leaves the receiver's prior state intact.
 - Keep automatic token-registry persistence disabled for temporary shallow copies; use `shallowCopy(true, { persistTokenRegistry: true })` for a persistent branch. Exact state snapshots retain holderless token history independently of the account root.
 - Publish this version before `@tvmjs/tvm@1.3.0`, `@tvmjs/vm@1.2.1` and `@tvmjs/client@1.1.0`, which pin this state manager version.
 - Pin `@tvmjs/common@1.3.0`, `@tvmjs/mpt@1.0.3` and `@tvmjs/binarytree@1.2.1` so installed state managers receive the proof, pruning and checkpoint fixes used in workspace validation. Publish those dependencies first.
+- Flush pending account, code and storage writes before returning the binary tree state root. Concurrent root reads wait for the flush, and open checkpoints can still be reverted.
+
+## 1.2.0
 
 ### Features
 
@@ -28,7 +29,6 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/)
 
 ### Fixes
 
-- Flush pending account, code and storage writes before returning the binary tree state root. Concurrent root reads wait for the flush, and open checkpoints can still be reverted.
 - Invalidate an account's cached storage trie when deleting it and keep storage trie cache keys consistent, so recreating the account cannot read or persist slots from its previous incarnation.
 - Preserve account, code and storage rollback history across cache flushes and state-root reads. Restore pending writes on nested reverts so rejected blocks cannot leave cached state from discarded execution.
 - Flush StatefulBinaryTreeStateManager account, code and storage changes directly to the binary tree so committed updates and account deletions survive cache clearing. Keep storage read-cache values RLP-encoded for subsequent reads.

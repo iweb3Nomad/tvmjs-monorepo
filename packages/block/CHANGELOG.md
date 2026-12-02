@@ -6,9 +6,12 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/)
 (modification: no type change headlines) and this project adheres to
 [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## 1.2.1
 
-- Prepare dependency update `1.2.1`, pinning `@tvmjs/common@1.3.0` and `@tvmjs/mpt@1.0.3` so block trie operations use the corrected deletion, proof and checkpoint behavior. Publish after common and mpt, and before the updated blockchain, VM and client packages.
+- Pin `@tvmjs/common@1.3.0` and `@tvmjs/mpt@1.0.3` so block trie operations use the corrected deletion, proof and checkpoint behavior. Publish after common and mpt, and before the updated blockchain, VM and client packages.
+- Seal Clique headers before freezing them. Both Clique constructors now freeze the returned header by default, and the block constructor also freezes the block. Pass `freeze: false` to keep them mutable.
+
+## 1.2.0
 
 ### Breaking Changes
 
@@ -21,7 +24,6 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/)
 
 ### Fixes
 
-- Seal Clique headers before freezing them. Both Clique constructors now freeze the returned header by default, and the block constructor also freezes the block. Pass `freeze: false` to keep them mutable.
 - Recompute the transaction trie root on every validation so changes to a Block's transaction list or serialized transaction contents cannot reuse a stale root and bypass header/body consistency checks.
 - Recompute the withdrawals trie root on every validation to avoid stale roots in the retained EIP-4895 validator. Withdrawals remain unavailable in TRON execution profiles.
 - Preserve large decimal RPC difficulty values with direct bigint conversion.

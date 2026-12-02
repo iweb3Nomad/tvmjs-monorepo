@@ -6,10 +6,9 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/)
 (modification: no type change headlines) and this project adheres to
 [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## 1.0.3
 
-### Release 1.0.3 preparation
-
+- Preserve shared leaves when deletion collapses a branch in a pruned trie.
 - Keep the caller's `createMPT()` options unchanged when restoring a persisted root so reopening with the same options loads the latest root.
 - Return `null` from `verifyMPTWithMerkleProof()` for an empty proof against the trusted empty trie root.
 - Treat zero-valued genesis storage slots as absent when deriving the state root, matching VM initialization. Existing custom chains whose final genesis allocations include explicit zeros may see a genesis hash mismatch when reopening their database with the same allocations.
@@ -17,6 +16,8 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/)
 - Restore the outermost checkpoint root when discarding checkpoints or calling `shallowCopy(false)`. Retain rollback information after failed writes and keep persisted roots aligned with committed nodes.
 - Preserve shared nodes during pruning, rebuild tracking for existing roots and changed prefixes, and maintain checkpoint deltas without cloning the full graph on every checkpoint.
 - Publish before `@tvmjs/block@1.2.1`, `@tvmjs/blockchain@1.3.0`, `@tvmjs/statemanager@1.3.0` and `@tvmjs/vm@1.2.1`; each pins `@tvmjs/mpt@1.0.3`.
+
+## 1.0.2
 
 ### Bug Fixes
 

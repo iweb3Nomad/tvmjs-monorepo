@@ -6,7 +6,11 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/)
 (modification: no type change headlines) and this project adheres to
 [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## 1.3.0
+
+- Accept exact int64 `number | bigint` permission thresholds and key weights, preserving the RLP layout and safe-value bytes. Decode safe values as numbers and larger values as bigints; reject unsafe numbers and out-of-range values during serialization. Add `createDefaultTronPermissions()` and `DEFAULT_TRON_ACTIVE_OPERATIONS` for consistent normal-account defaults.
+
+## 1.2.0
 
 ### Breaking Changes
 
@@ -23,7 +27,6 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/)
 
 ### Features
 
-- Prepare `1.3.0`: accept exact int64 `number | bigint` permission thresholds and key weights, preserving the RLP layout and safe-value bytes. Decode safe values as numbers and larger values as bigints; reject unsafe numbers and out-of-range values during serialization. Add `createDefaultTronPermissions()` and `DEFAULT_TRON_ACTIVE_OPERATIONS` for consistent normal-account defaults.
 - Add `generateTronCreateAddress(rootTransactionId, nonce)` for java-tron-compatible internal CREATE address derivation while preserving Ethereum `generateAddress()` behavior
 - Add TRON address format conversion utilities: `toTronHexAddress`, `fromTronHexAddress` (0x41-prefixed hex), `toTronBase58Address`, `fromTronBase58Address`, `isValidTronBase58Address` (Base58Check with checksum); vectors cross-validated against TronWeb 6.3.0
 - Add `bs58` dependency for Base58Check encoding

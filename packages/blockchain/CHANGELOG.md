@@ -6,9 +6,7 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/)
 (modification: no type change headlines) and this project adheres to
 [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 
-## Unreleased
-
-### Release 1.3.0 preparation
+## 1.3.0
 
 - Pin `@tvmjs/common@1.3.0`, `@tvmjs/block@1.2.1` and `@tvmjs/mpt@1.0.3`. Publish after these dependencies and before projects selecting this blockchain version.
 - Add explicit iterator lock contexts for callback mutations without AsyncLocalStorage, preserving mutual exclusion for external concurrent writes.
@@ -17,6 +15,8 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/)
 ### Clique recovery behavior
 
 - Initialization still accepts a chain whose genesis or head has not been loaded. Once a head exists, failure to reconstruct its verified snapshot rejects `createBlockchain()` or public `setup()` with `Cannot restore Clique head snapshot`; a rewind with no restorable ancestor rejects with `Cannot restore Clique ancestor snapshot`. Database errors continue to propagate. Recovery no longer silently falls back to incomplete voting state.
+
+## 1.2.0
 
 ### Breaking Changes
 
