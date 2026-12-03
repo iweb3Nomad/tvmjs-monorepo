@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/)
 
 ## 1.3.0
 
+- Resume block iteration from the updated cursor when a callback moves it or triggers a reorganization.
+
 - Preserve lock ownership across nested operations on multiple blockchain instances.
 - Retain the signer state preceding the Clique history window and restore ancestor signers from the snapshot for that block hash.
 

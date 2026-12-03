@@ -844,7 +844,9 @@ function prepareTransaction(tx: SignedTronTx): void {
   if (tooWide !== undefined) {
     reject(
       'CONTRACT_VALIDATE_ERROR',
-      `${tooWide} is past ${MAX_EXACT_INT}, the widest this node signs for`,
+      typeof tooWide === 'number'
+        ? 'Contract parameter exceeds the exact integer range of the protobuf decoder'
+        : `${tooWide} is past ${MAX_EXACT_INT}, the widest this node signs for`,
     )
   }
   // The id is not a field of the transaction message — it is the hash of

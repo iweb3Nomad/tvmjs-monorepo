@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/)
 
 ## 1.0.3
 
+- Verify and restore proof roots when the trie database uses a key prefix.
+
 - Preserve a shared extension when an insertion splits one of its paths in a pruned trie.
 
 - Preserve shared leaves when deletion collapses a branch in a pruned trie.

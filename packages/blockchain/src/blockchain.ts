@@ -1128,29 +1128,17 @@ export class Blockchain implements BlockchainInterface {
         throw 'If maxBlocks is provided, it has to be a non-negative number'
       }
 
-      let headBlockNumber = await this.dbManager.hashToNumber(headHash)
+      const headBlockNumber = await this.dbManager.hashToNumber(headHash)
       // `headBlockNumber` should always exist since it defaults to the genesis block
       let nextBlockNumber = headBlockNumber! + BIGINT_1
       let blocksRanCounter = 0
-      let lastBlock: Block | undefined
+      let reorg = false
 
       try {
         while (maxBlocks !== blocksRanCounter) {
           try {
-            let nextBlock = await this.getBlock(nextBlockNumber)
-            const reorg = lastBlock
-              ? !equalsBytes(lastBlock.hash(), nextBlock.header.parentHash)
-              : false
-            if (reorg) {
-              // If reorg has happened, the _heads must have been updated so lets reload the counters
-              headHash = this._heads[name] ?? this.genesisBlock.hash()
-              headBlockNumber = await this.dbManager.hashToNumber(headHash)
-              nextBlockNumber = headBlockNumber! + BIGINT_1
-              nextBlock = await this.getBlock(nextBlockNumber)
-            }
-
-            // While running onBlock with released lock, reorgs can happen via putBlocks
-            let reorgWhileOnBlock = false
+            const nextBlock = await this.getBlock(nextBlockNumber)
+            const previousHead = this._heads[name]
             const savedContext = this._lockState.owner
             if (releaseLockOnCallback === true) {
               this._lockState.owner = undefined
@@ -1179,13 +1167,6 @@ export class Blockchain implements BlockchainInterface {
               if (releaseLockOnCallback === true) {
                 await this._lock.acquire()
                 this._lockState.owner = savedContext
-                // If lock was released check if reorg occurred
-                const nextBlockMayBeReorged = await this.getBlock(nextBlockNumber).catch(
-                  (_e) => null,
-                )
-                reorgWhileOnBlock = nextBlockMayBeReorged
-                  ? !equalsBytes(nextBlockMayBeReorged.hash(), nextBlock.hash())
-                  : true
               }
             }
 
@@ -1197,10 +1178,13 @@ export class Blockchain implements BlockchainInterface {
               break
             }
 
-            // if there was no reorg, update head
-            if (!reorgWhileOnBlock && equalsBytes(canonicalHash, nextBlock.hash())) {
-              this._heads[name] = nextBlock.hash()
-              lastBlock = nextBlock
+            reorg = !equalsBytes(canonicalHash, nextBlock.hash())
+            if (reorg || this._heads[name] !== previousHead) {
+              // A reorg or a callback can move the cursor even on the first iteration.
+              headHash = this._heads[name] ?? this.genesisBlock.hash()
+              nextBlockNumber = (await this.dbManager.hashToNumber(headHash))! + BIGINT_1
+            } else {
+              this._heads[name] = canonicalHash
               nextBlockNumber++
             }
             // Successful execution of onBlock, move the head pointer

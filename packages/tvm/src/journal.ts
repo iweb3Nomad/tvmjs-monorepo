@@ -40,16 +40,14 @@ export class Journal {
   private touched!: Set<AddressString>
   private journalDiff!: [JournalHeight, JournalDiffItem][]
 
-  private journalHeight: JournalHeight
+  private journalHeight: JournalHeight = 0
   private storageWrites = new Set<string>()
 
   public accessList?: Map<AddressString, Set<SlotString>>
   public preimages?: Map<PrefixedHexString, Uint8Array>
 
   constructor(stateManager: StateManagerInterface, _common: Common) {
-    // TODO maybe call into this.clearJournal
     this.cleanJournal()
-    this.journalHeight = 0
 
     this.stateManager = stateManager
   }
@@ -181,11 +179,14 @@ export class Journal {
   }
 
   public cleanJournal() {
-    this.journalHeight = 0
     this.journal = new Map()
     this.alwaysWarmJournal = new Map()
     this.touched = new Set()
-    this.journalDiff = [[0, [new Set(), new Map(), new Set(), new Set()]]]
+    // Transaction-local data expires while enclosing block checkpoints stay open.
+    this.journalDiff = Array.from({ length: this.journalHeight + 1 }, (_, height) => [
+      height,
+      [new Set(), new Map(), new Set(), new Set()],
+    ])
     this.storageWrites = new Set()
   }
 

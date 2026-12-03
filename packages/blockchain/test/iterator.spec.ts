@@ -196,6 +196,41 @@ describe('blockchain test', () => {
     assert.strictEqual(iterated, 31, 'should have iterated 10 + 21 blocks in total')
   })
 
+  it('resumes at the common ancestor after a reorg in the first callback', async () => {
+    const { blockchain, blocks } = await generateBlockchain(6)
+    await blockchain.setIteratorHead('resumed', blocks[3].hash())
+    const seen: [bigint, boolean][] = []
+    await blockchain.iterator('resumed', async (block, reorg, context) => {
+      seen.push([block.header.number, reorg])
+      if (seen.length !== 1) return
+      let parent = blocks[1]
+      const fork: Block[] = []
+      for (let i = 2; i <= 6; i++) {
+        parent = generateConsecutiveBlock(parent, 1, 8000001n)
+        fork.push(parent)
+      }
+      await context!.putBlocks(fork)
+    })
+    assert.deepEqual(seen, [
+      [4n, false],
+      [2n, true],
+      [3n, false],
+      [4n, false],
+      [5n, false],
+      [6n, false],
+    ])
+  })
+
+  it('honors a same-tag cursor move in the callback', async () => {
+    const { blockchain, blocks } = await generateBlockchain(6)
+    const seen: bigint[] = []
+    await blockchain.iterator('moved', async (block, _reorg, context) => {
+      seen.push(block.header.number)
+      if (seen.length === 1) await context!.setIteratorHead('moved', blocks[4].hash())
+    })
+    assert.deepEqual(seen, [1n, 5n])
+  })
+
   it('should iterate through maxBlocks blocks if maxBlocks parameter is provided', async () => {
     const { blockchain, blocks, error } = await generateBlockchain(25)
     assert.strictEqual(error, null, 'no error')

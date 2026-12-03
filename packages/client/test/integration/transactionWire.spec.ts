@@ -71,6 +71,30 @@ function signedPacket(
 }
 
 describe('canonical transaction wire data', () => {
+  it('rejects binary transfer amounts outside the exact range of the decoder', async () => {
+    const node = await TronNode.create()
+    const provider = new TronProvider(node)
+    const [key, peer] = (await node.admin.accounts()).privateKeys
+    const tx = await provider.request({
+      method: 'wallet/createtransaction',
+      params: {
+        owner_address: TronWeb.address.fromPrivateKey(key) as string,
+        to_address: TronWeb.address.fromPrivateKey(peer) as string,
+        amount: 1,
+      },
+    })
+    if ('Error' in tx) throw new Error(tx.Error)
+    tx.raw_data.contract[0].parameter.value.amount = Number.MAX_SAFE_INTEGER + 1
+    const packet = signedPacket(key, tx as unknown as SignedTronTx, () => {})
+    const reply = await provider.request({
+      method: 'wallet/broadcasthex',
+      params: { transaction: packet.wireHex },
+    })
+    assert.strictEqual(reply.code, 'CONTRACT_VALIDATE_ERROR')
+    assert.include(reply.message!, 'exact integer range')
+    assert.strictEqual(reply.txid, packet.id)
+  })
+
   it('rejects missing protobuf messages as transaction validation errors and preserves the wire echo', async () => {
     const provider = new TronProvider(await TronNode.create())
     const typeUrl = new TextEncoder().encode('type.googleapis.com/protocol.CreateSmartContract')

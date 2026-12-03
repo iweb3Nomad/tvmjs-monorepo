@@ -3,6 +3,8 @@
 
 ## 1.1.0
 
+- Reject binary transactions when the protobuf decoder cannot represent a contract parameter as an exact integer.
+
 - Keep ordinary TRX transfers out of creator Energy reservations and report the projected resource windows for Stake 2.0 accounts.
 - Report paid memory expansion and aborted call frames in diagnostic traces. Preserve deployment return bytes and decode Solidity errors only on revert.
 - Rebuild pending balances after dropping a transaction during a mining mode change.

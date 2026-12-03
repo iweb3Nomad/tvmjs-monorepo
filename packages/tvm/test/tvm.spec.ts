@@ -17,6 +17,29 @@ import { Message, TVMError, createTVM, paramsTVM } from '../src/index.ts'
 // has been side introduced along another PR. We should add basic initialization
 // tests for options and the like.
 describe('initialization', () => {
+  it.each([
+    [2n, 0n, TVMError.errorMessages.INSUFFICIENT_BALANCE],
+    [1n, 1n, TVMError.errorMessages.INSUFFICIENT_TOKEN_BALANCE],
+  ] as const)(
+    'returns a deployment failure for insufficient funds (%s, %s)',
+    async (value, tokenValue, error) => {
+      const tvm = await createTVM()
+      const caller = new Address(new Uint8Array(20))
+      await tvm.stateManager.putAccount(caller, new Account(0n, 1n))
+      const result = await tvm.runCall({
+        caller,
+        value,
+        tokenId: tokenValue > 0n ? 1000001n : 0n,
+        tokenValue,
+        rootTransactionId: new Uint8Array(32),
+      })
+      assert.strictEqual(result.execResult.exceptionError?.error, error)
+      const account = await tvm.stateManager.getAccount(caller)
+      assert.strictEqual(account?.balance, 1n)
+      assert.strictEqual(account?.nonce, 1n)
+    },
+  )
+
   it('basic initialization', async () => {
     const tvm = await createTVM()
     assert.notProperty(tvm, 'allowUnlimitedContractSize')

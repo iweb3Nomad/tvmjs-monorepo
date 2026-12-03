@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/)
 
 ## 1.2.1
 
+- Validate legacy EIP-155 chain IDs with exact integer arithmetic and report incomplete signatures during transaction validation.
+
 - Pin `@tvmjs/common@1.3.0`.
 - Reject leading zeroes in legacy transaction token IDs and values.
 

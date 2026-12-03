@@ -93,7 +93,9 @@ export class PlainError extends Error {}
  * A wider one is hashed as a neighbour of itself, so the id a signature covers
  * and the figure the contract carries would name different transfers.
  */
-export function widestInt(held: unknown): bigint | undefined {
+export function widestInt(held: unknown): bigint | number | undefined {
+  // A bundled protobuf getter may already have rounded the signed int64.
+  if (typeof held === 'number' && !Number.isSafeInteger(held)) return held
   if (typeof held === 'bigint') {
     return held > MAX_EXACT_INT || held < -MAX_EXACT_INT ? held : undefined
   }

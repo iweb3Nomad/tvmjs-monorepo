@@ -13,6 +13,23 @@ import {
 } from '../src/index.ts'
 
 describe('simple merkle proofs generation and verification', () => {
+  it('imports a proof into a prefixed database with the original Merkle root', async () => {
+    const trie = new MerklePatriciaTrie()
+    const key = utf8ToBytes('key')
+    const value = utf8ToBytes('value')
+    await trie.put(key, value)
+    const proof = await createMerkleProof(trie, key)
+    const keyPrefix = Uint8Array.of(7)
+    for (const root of [undefined, trie.root()]) {
+      const restored = await createMPTFromProof(proof, { root, keyPrefix })
+      assert.deepEqual(restored.root(), trie.root())
+      assert.deepEqual(await restored.get(key), value)
+    }
+    await expect(
+      createMPTFromProof(proof, { root: trie.EMPTY_TRIE_ROOT, keyPrefix }),
+    ).rejects.toThrow('expected trie root')
+  })
+
   it('verifies an empty storage proof against the supplied empty root', async () => {
     const trie = new MerklePatriciaTrie({ useKeyHashing: true })
     const slot = new Uint8Array(32)

@@ -597,9 +597,19 @@ export class TVM implements TVMInterface {
     if (!account) {
       account = new Account()
     }
-    // Reduce tx value from sender
-    await this._reduceSenderBalance(account, message)
-    await this._reduceSenderTokenBalance(account, message)
+    try {
+      await this._reduceSenderBalance(account, message)
+      await this._reduceSenderTokenBalance(account, message)
+    } catch (error) {
+      if (!(error instanceof TVMError)) throw error
+      return {
+        execResult: {
+          executionGasUsed: message.gasLimit - gasLimit,
+          exceptionError: error,
+          returnValue: new Uint8Array(),
+        },
+      }
+    }
 
     // TODO at some point, figure out why we swapped out data to code in the first place
     message.code = message.data

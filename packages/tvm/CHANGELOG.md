@@ -10,6 +10,8 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/)
 
 ## 1.3.0
 
+- Return a failed deployment result when the caller has insufficient TRX or TRC-10 balance. Preserve enclosing journal checkpoint depth during transaction cleanup.
+
 - Preserve constructor revert data and EF-prefixed runtime bytes on deployment failure. Apply the invalid-code, code-deposit and contract hash checks in Java order.
 - Emit step events and Energy details when CALL overhead exceeds the available Energy. Expose paid memory expansion on out-of-energy failures.
 
