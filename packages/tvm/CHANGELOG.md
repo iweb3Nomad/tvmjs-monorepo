@@ -10,6 +10,9 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/)
 
 ## 1.3.0
 
+- Preserve constructor revert data and EF-prefixed runtime bytes on deployment failure. Apply the invalid-code, code-deposit and contract hash checks in Java order.
+- Emit step events and Energy details when CALL overhead exceeds the available Energy. Expose paid memory expansion on out-of-energy failures.
+
 - Include java-tron's opcode name, invocation Energy limit, opcode cost and previously used Energy in `TVMError.detail` when the full opcode charge is unaffordable. Keep the `OUT_OF_GAS` error identifier, rollback and full-budget consumption. Client receipts/constant calls now expose this detail instead of only `out of gas`. Verify exact SSTORE failure text against signed transactions processed by the real fixed-version Java Manager across three networks and two StateManagers; older captures that only recorded OUT_OF_TIME detail retain that narrower comparison scope.
 
 - Add 103 real java-tron v4.8.2.3 P95/P89 reference cases with input/source/environment hashes and identical repeated raw outputs. Replay 87 VM cases across three networks and Simple/cached-prefixed Merkle state in Node/Chromium: P89/P96 gating, stack/Energy boundaries, child rollback and the P95 history runtime's window/calldata/system-caller branches. The 16 Java installation/store cases are checked in client tests. Production execution behavior is unchanged; governance, full wallet settlement and physical roots remain outside these captures.

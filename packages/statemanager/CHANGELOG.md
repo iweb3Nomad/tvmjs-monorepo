@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/)
 
 ## 1.3.0
 
+- Keep copied TRC-10 registrations consistent with accounts at the copied trie root, including writes made before a flush.
+- Retain pending binary tree cache writes when flushing to the tree fails so callers can retry.
+
 - Deep-copy nested account permissions in `SimpleStateManager` checkpoints and shallow copies so mutable keys, thresholds and weights cannot leak across rollback or branches. Pin `@tvmjs/util@1.3.0` for exact int64 permission serialization.
 
 - Add `MerkleStateManager.adoptState()` to transfer an execution copy's account root and complete token registry into the receiving namespace without scanning accounts. Failed persistence leaves the receiver's prior state intact.

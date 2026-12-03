@@ -141,6 +141,8 @@ export interface RunState {
   programCounter: number
   /** Start of the instruction which raised the execution error, including during gas calculation. */
   exceptionPC?: number
+  /** Paid memory size at an out-of-gas exception, excluding speculative gas-handler expansion. */
+  exceptionMemoryWordCount?: bigint
   opCode: number
   memory: Memory
   memoryWordCount: bigint
@@ -437,7 +439,7 @@ export class Interpreter {
     let gas = opInfo.feeBigInt
 
     // Cache pre-gas memory size if doing tracing (EIP-7756)
-    const memorySizeCache = this._runState.memoryWordCount
+    let paidMemoryWords = this._runState.memoryWordCount
 
     try {
       if (opInfo.dynamicGas) {
@@ -449,10 +451,10 @@ export class Interpreter {
       if (this._tvm.events.listenerCount('step') > 0 || this._tvm.DEBUG) {
         // Only run this stepHook function if there is an event listener (e.g. test runner)
         // or if the vm is running in debug mode (to display opcode debug logs)
-        await this._runStepHook(gas, this.getGasLeft(), memorySizeCache)
+        await this._runStepHook(gas, this.getGasLeft(), paidMemoryWords)
       }
       if (this._tvm.events.listenerCount('stepSummary') > 0) {
-        await this._runStepSummaryHook(gas, this.getGasLeft(), memorySizeCache)
+        await this._runStepSummaryHook(gas, this.getGasLeft(), paidMemoryWords)
       }
 
       if (
@@ -476,6 +478,7 @@ export class Interpreter {
 
       // Charge the opcode's full gas cost before jump analysis or execution.
       this.useGas(gas, opInfo)
+      paidMemoryWords = this._runState.memoryWordCount
 
       // Analyze only when executing the first JUMP or JUMPI that can pay its gas cost.
       if (this._runState.shouldDoJumpAnalysis && (opInfo.code === 0x56 || opInfo.code === 0x57)) {
@@ -498,6 +501,11 @@ export class Interpreter {
         opFn.apply(null, [this._runState, this.common])
       }
       this._runState.env.accessWitness?.commit()
+    } catch (error) {
+      if (error instanceof TVMError && error.error === TVMError.errorMessages.OUT_OF_GAS) {
+        this._runState.exceptionMemoryWordCount = paidMemoryWords
+      }
+      throw error
     } finally {
       if (this.profilerOpts?.enabled === true) {
         this.performanceLogger.stopTimer(

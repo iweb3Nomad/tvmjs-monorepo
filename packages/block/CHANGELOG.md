@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/)
 
 ## 1.2.1
 
+- Apply the block freeze option to sealed Clique transactions and their signed copies.
+
 - Pin `@tvmjs/common@1.3.0` and `@tvmjs/mpt@1.0.3` so block trie operations use the corrected deletion, proof and checkpoint behavior. Publish after common and mpt, and before the updated blockchain, VM and client packages.
 - Seal Clique headers before freezing them. Both Clique constructors now freeze the returned header by default, and the block constructor also freezes the block. Pass `freeze: false` to keep them mutable.
 

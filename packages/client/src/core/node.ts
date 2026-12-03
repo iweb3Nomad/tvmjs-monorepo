@@ -1103,9 +1103,10 @@ export class NodeCore {
         if (error === noBlock) return this.head()
         throw error
       })
-      // Remove accepted and rejected candidates only after the block commits.
-      // An unexpected failure leaves the queue intact for a retry.
-      for (const transaction of transactions) this.pendingTransactions.delete(transaction.txid)
+      // Dropping a candidate changes the pending state even when no block was sealed.
+      for (const transaction of transactions) {
+        if (this.pendingTransactions.delete(transaction.txid)) this.pendingState = undefined
+      }
       for (const { txid, error } of rejected) this.log.dropped(txid, error)
       if (block.number > parent.number) {
         this.log.committed(block)

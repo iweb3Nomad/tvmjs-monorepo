@@ -368,12 +368,10 @@ export class CliqueConsensus implements Consensus {
     if (lastBlockNumber) {
       const blockLimit = lastBlockNumber - BigInt(limit)
       const states = this._cliqueLatestSignerStates
-      const lastItem = states[states.length - 1]
-      this._cliqueLatestSignerStates = states.filter((state) => state[0] >= blockLimit)
-      if (this._cliqueLatestSignerStates.length === 0) {
-        // always keep at least one item on the stack
-        this._cliqueLatestSignerStates.push(lastItem)
-      }
+      // The state immediately before the window still signs its first block.
+      const firstInWindow = states.findIndex(([height]) => height >= blockLimit)
+      const start = firstInWindow < 0 ? states.length - 1 : firstInWindow - 1
+      if (start > 0) this._cliqueLatestSignerStates = states.slice(start)
     }
 
     // save to db
@@ -646,15 +644,9 @@ export class CliqueConsensus implements Consensus {
       this._cliqueLatestVotes = ancestorSnapshot.votes.map(cloneCliqueVote)
       this._cliqueLatestBlockSigners = ancestorSnapshot.blockSigners.map((s) => [s[0], s[1]])
       this._cliqueLatestSignerStates = this._cliqueLatestSignerStates.filter(
-        (s) => s[0] <= commonAncestor.number,
+        (s) => s[0] < commonAncestor.number,
       )
-      if (
-        this._cliqueLatestSignerStates.length === 0 ||
-        this._cliqueLatestSignerStates[this._cliqueLatestSignerStates.length - 1][0] <
-          commonAncestor.number
-      ) {
-        this._cliqueLatestSignerStates.push([commonAncestor.number, [...ancestorSnapshot.signers]])
-      }
+      this._cliqueLatestSignerStates.push([commonAncestor.number, [...ancestorSnapshot.signers]])
       await this.cliqueUpdateSignerStates()
       await this.cliqueUpdateVotes()
       await this.cliqueUpdateLatestBlockSigners()

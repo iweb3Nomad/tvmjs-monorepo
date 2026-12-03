@@ -195,6 +195,15 @@ describe('Clique: Initialization', () => {
     assert.strictEqual(consensus._cliqueSnapshots.size, 0)
   })
 
+  it('keeps the preceding signer set when a distant vote changes the signers', async () => {
+    const { blockchain } = await initWithSigners([SIGNER_A])
+    const consensus = blockchain.consensus as CliqueConsensus
+    consensus._cliqueLatestBlockSigners = [[250n, SIGNER_A.address]]
+    await consensus['cliqueUpdateSignerStates']([251n, [SIGNER_A.address, SIGNER_B.address]])
+    assert.deepEqual(consensus.cliqueActiveSigners(251n), [SIGNER_A.address])
+    assert.deepEqual(consensus.cliqueActiveSigners(252n), [SIGNER_A.address, SIGNER_B.address])
+  })
+
   it('restores genesis signers when reopening after the first consensus batch fails', async () => {
     const {
       blocks: [genesisBlock],

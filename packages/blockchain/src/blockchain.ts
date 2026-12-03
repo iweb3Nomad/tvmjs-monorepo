@@ -228,8 +228,8 @@ export class Blockchain implements BlockchainInterface {
     return copiedBlockchain
   }
 
-  private _currentLockContext: symbol | undefined
-  private _lockDepth: number = 0
+  // Shallow copies share the mutex and its current owner.
+  private readonly _lockState: { owner?: symbol } = {}
   private _initializedConsensus = new WeakSet<Consensus>()
 
   /** Initializes each configured consensus instance once for this chain. */
@@ -255,54 +255,17 @@ export class Blockchain implements BlockchainInterface {
   private async runWithLock<T>(action: () => Promise<T>, lockContext?: unknown): Promise<T> {
     const als = await getBlockchainAsyncLocalStorage()
     const contextToken = (lockContext as any)?.lock ?? lockContext
-    if (als) {
-      const currentContext = als.getStore()
-      if (
-        (currentContext !== undefined && this._currentLockContext === currentContext) ||
-        (contextToken !== undefined && contextToken === this._currentLockContext)
-      ) {
-        this._lockDepth++
-        try {
-          return await action()
-        } finally {
-          this._lockDepth--
-        }
-      }
-      await this._lock.acquire()
-      const contextId = Symbol('blockchain-lock')
-      this._currentLockContext = contextId
-      this._lockDepth = 1
-      try {
-        return await als.run(contextId, async () => {
-          return action()
-        })
-      } finally {
-        this._lockDepth = 0
-        this._currentLockContext = undefined
-        this._lock.release()
-      }
-    } else {
-      // In environments without ALS, only an explicit lockContext matching this._currentLockContext
-      // grants reentrancy. External calls without lockContext are strictly serialized through the mutex.
-      if (contextToken !== undefined && contextToken === this._currentLockContext) {
-        this._lockDepth++
-        try {
-          return await action()
-        } finally {
-          this._lockDepth--
-        }
-      }
-      await this._lock.acquire()
-      const contextId = Symbol('blockchain-lock')
-      this._currentLockContext = contextId
-      this._lockDepth = 1
-      try {
-        return await action()
-      } finally {
-        this._lockDepth = 0
-        this._currentLockContext = undefined
-        this._lock.release()
-      }
+    const held: ReadonlySet<symbol> | undefined = als?.getStore()
+    const owner = this._lockState.owner
+    if (owner !== undefined && (contextToken === owner || held?.has(owner))) return action()
+    await this._lock.acquire()
+    const token = Symbol('blockchain-lock')
+    this._lockState.owner = token
+    try {
+      return als ? await als.run(new Set(held).add(token), action) : await action()
+    } finally {
+      this._lockState.owner = undefined
+      this._lock.release()
     }
   }
 
@@ -474,7 +437,7 @@ export class Blockchain implements BlockchainInterface {
       await this.checkAndTransitionHardForkByNumber(
         canonicalHead,
         header.timestamp,
-        this._currentLockContext,
+        this._lockState.owner,
       )
     }, lockContext)
     if (this._deletedBlocks.length > 0) {
@@ -610,7 +573,7 @@ export class Blockchain implements BlockchainInterface {
             await this.checkAndTransitionHardForkByNumber(
               blockNumber,
               header.timestamp,
-              this._currentLockContext,
+              this._lockState.owner,
             )
           }
           this._headHeaderHash = blockHash
@@ -1068,7 +1031,7 @@ export class Blockchain implements BlockchainInterface {
       await this.checkAndTransitionHardForkByNumber(
         parentHeader.number,
         parentHeader.timestamp,
-        this._currentLockContext,
+        this._lockState.owner,
       )
     }
 
@@ -1188,14 +1151,12 @@ export class Blockchain implements BlockchainInterface {
 
             // While running onBlock with released lock, reorgs can happen via putBlocks
             let reorgWhileOnBlock = false
-            const savedContext = this._currentLockContext
-            const savedDepth = this._lockDepth
+            const savedContext = this._lockState.owner
             if (releaseLockOnCallback === true) {
-              this._currentLockContext = undefined
-              this._lockDepth = 0
+              this._lockState.owner = undefined
               this._lock.release()
             }
-            const currentLock = this._currentLockContext
+            const currentLock = this._lockState.owner
             const iteratorContext: IteratorContext = {
               lock: currentLock,
               delBlock: (hash: Uint8Array) => this.delBlock(hash, currentLock),
@@ -1208,17 +1169,16 @@ export class Blockchain implements BlockchainInterface {
             }
             try {
               if (callbackStorage) {
-                await callbackStorage.run(undefined, () =>
-                  onBlock(nextBlock, reorg, iteratorContext),
-                )
+                const held = new Set<symbol>(callbackStorage.getStore())
+                if (savedContext !== undefined) held.delete(savedContext)
+                await callbackStorage.run(held, () => onBlock(nextBlock, reorg, iteratorContext))
               } else {
                 await onBlock(nextBlock, reorg, iteratorContext)
               }
             } finally {
               if (releaseLockOnCallback === true) {
                 await this._lock.acquire()
-                this._currentLockContext = savedContext
-                this._lockDepth = savedDepth
+                this._lockState.owner = savedContext
                 // If lock was released check if reorg occurred
                 const nextBlockMayBeReorged = await this.getBlock(nextBlockNumber).catch(
                   (_e) => null,

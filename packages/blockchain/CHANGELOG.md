@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/)
 
 ## 1.3.0
 
+- Preserve lock ownership across nested operations on multiple blockchain instances.
+- Retain the signer state preceding the Clique history window and restore ancestor signers from the snapshot for that block hash.
+
 - Pin `@tvmjs/common@1.3.0`, `@tvmjs/block@1.2.1` and `@tvmjs/mpt@1.0.3`. Publish after these dependencies and before projects selecting this blockchain version.
 - Add explicit iterator lock contexts for callback mutations without AsyncLocalStorage, preserving mutual exclusion for external concurrent writes.
 - Persist Clique snapshots by block hash and atomically update them with block imports and canonical rewinds. Restore votes after restart/reorg, initialize consensus once, and persist the canonical head when deleting blocks.

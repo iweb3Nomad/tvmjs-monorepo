@@ -64,7 +64,7 @@ const vectors = [
     energy: 100000n,
     codeSize: 0,
     error: 'invalid bytecode deployed',
-    returnSize: 0,
+    returnSize: 1,
   },
 ]
 

@@ -59,6 +59,7 @@ describe('[Header]: Clique PoA Functionality', () => {
       assert.strictEqual(Object.isFrozen(block.header), frozen)
       assert.strictEqual(Object.isFrozen(block), frozen)
       assert.strictEqual(Object.isFrozen(block.transactions[0]), frozen)
+      assert.strictEqual(Object.isFrozen(block.transactions[0].sign(SIGNER_A.privateKey)), frozen)
     })
   })
 

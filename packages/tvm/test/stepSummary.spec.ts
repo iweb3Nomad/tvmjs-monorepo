@@ -6,6 +6,21 @@ import { Stack } from '../src/stack.ts'
 import type { StepSummary } from '../src/index.ts'
 
 describe('TVM stepSummary event', () => {
+  it('reports an unaffordable CALL before the common opcode charge rejects it', async () => {
+    const tvm = await createTVM()
+    const steps: string[] = []
+    const summaries: string[] = []
+    tvm.events.on('step', (step) => steps.push(step.opcode.name))
+    tvm.events.on('stepSummary', (step) => summaries.push(step.opcode.name))
+    const result = await tvm.runCode({
+      code: Uint8Array.of(0x5f, 0x5f, 0x5f, 0x5f, 0x5f, 0x5f, 0x5f, 0xf1),
+      gasLimit: 30n,
+    })
+    assert.strictEqual(result.exceptionError?.error, 'out of gas')
+    assert.include(result.exceptionError?.detail, "'CALL'")
+    assert.strictEqual(steps.at(-1), 'CALL')
+    assert.strictEqual(summaries.at(-1), 'CALL')
+  })
   it('emits stepSummary without copying the operand stack when step has no listeners', async () => {
     const tvm = await createTVM()
     const spy = vi.spyOn(Stack.prototype, 'getStack')

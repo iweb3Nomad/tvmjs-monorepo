@@ -361,6 +361,24 @@ describe('java-tron OUT_OF_TIME: deployment carrying contract hash fields', () =
     assert.isUndefined(result.createdAddress)
   })
 
+  it.each([
+    [true, 1000n, 'CPU timeout'],
+    [false, 1000n, 'invalid bytecode deployed'],
+    [true, 100n, 'invalid bytecode deployed'],
+    [false, 100n, 'invalid bytecode deployed'],
+  ] as const)(
+    'preserves EF-prefixed RETURN with hash fields=%s and Energy=%s',
+    async (contractHashFields, gasLimit, error) => {
+      const result = await create(hexToBytes('0x60ef60005360016000f3'), {
+        contractHashFields,
+        gasLimit,
+      })
+      assert.strictEqual(result.execResult.exceptionError?.error, error)
+      assert.deepEqual(result.execResult.returnValue, Uint8Array.of(0xef))
+      assert.strictEqual(result.execResult.executionGasUsed, gasLimit)
+    },
+  )
+
   it('rejects empty initcode and rolls back the deployment and its value transfer', async () => {
     const tvm = await createTVM({ common: commonAt('4.8.2.2') })
     const deployed = new Address(generateTronContractAddress(ROOT_TX, CALLER.bytes))

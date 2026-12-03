@@ -708,8 +708,8 @@ export class BinaryTree {
       if (!this.hasCheckpoints()) {
         throw EthereumJSErrorWithoutCode('trying to commit when not checkpointed')
       }
-      await this._db.commit()
       await this.persistRoot()
+      await this._db.commit()
     } finally {
       this._lock.release()
     }

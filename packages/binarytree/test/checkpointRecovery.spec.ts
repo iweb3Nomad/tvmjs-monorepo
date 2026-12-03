@@ -1,11 +1,22 @@
 import { MapDB } from '@tvmjs/util'
-import { assert, describe, it } from 'vitest'
+import { assert, describe, expect, it, vi } from 'vitest'
 
 import { createBinaryTree } from '../src/index.ts'
 
 const stems = [0x00, 0x80, 0x40, 0xc0].map((byte) => new Uint8Array(31).fill(byte))
 const original = new Uint8Array(32).fill(1)
 const updated = new Uint8Array(32).fill(2)
+
+it('keeps the checkpoint available when staging the persistent root fails', async () => {
+  const tree = await createBinaryTree({ useRootPersistence: true })
+  tree.checkpoint()
+  await tree.put(stems[0], [0], [updated])
+  vi.spyOn(tree, 'persistRoot').mockRejectedValueOnce(new Error('root write failed'))
+  await expect(tree.commit()).rejects.toThrow('root write failed')
+  assert.isTrue(tree.hasCheckpoints())
+  await tree.revert()
+  assert.deepEqual(tree.root(), tree.EMPTY_TREE_ROOT)
+})
 
 describe.each([0, 32])('BinaryTree checkpoint recovery (cacheSize: %i)', (cacheSize) => {
   describe.each([false, true])('root persistence: %s', (useRootPersistence) => {

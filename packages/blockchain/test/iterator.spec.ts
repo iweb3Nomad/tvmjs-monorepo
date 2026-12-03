@@ -10,6 +10,32 @@ import { createTestDB, generateBlockchain, generateConsecutiveBlock, powCommon }
 import type { Block } from '@tvmjs/block'
 
 describe('blockchain test', () => {
+  it.each([false, true])(
+    'preserves the outer chain lock across another iterator, released=%s',
+    async (released) => {
+      const { blockchain: outer } = await generateBlockchain(2)
+      const { blockchain: inner } = await generateBlockchain(2)
+      let visited = false
+      await outer.iterator(
+        'outer',
+        async (_block, _reorg, context) => {
+          await inner.iterator(
+            'inner',
+            async () => {
+              await outer.getCanonicalHeadHeader(
+                typeof window === 'undefined' ? undefined : context,
+              )
+              visited = true
+            },
+            1,
+            released,
+          )
+        },
+        1,
+      )
+      assert.isTrue(visited)
+    },
+  )
   it('queues a released callback descendant while the iterator saves its head', async () => {
     const { blockchain, blocks } = await generateBlockchain(3)
     let startWrite!: () => void

@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/)
 
 ## 1.2.1
 
+- Commit the persistent root and its nodes in the same checkpoint batch.
+
 - Bind binary proofs to the authenticated tree root, child path and stem metadata; reject proofs whose stems, paths or depth contradict the authenticated traversal.
 - Restore checkpoint baselines and persisted roots when discarding speculative writes, and retain sufficient state to retry or revert failed commits.
 - Publish before `@tvmjs/statemanager@1.3.0` and `@tvmjs/tvm@1.3.0`, which pin this version.

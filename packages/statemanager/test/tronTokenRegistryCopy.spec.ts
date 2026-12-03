@@ -26,6 +26,20 @@ for (const cached of [false, true]) {
     const createState = () => new MerkleStateManager({ caches: cached ? new Caches() : undefined })
 
     it.each([false, true])(
+      'aligns tokens with the copied accounts before flush, checkpoint=%s',
+      async (checkpoint) => {
+        const state = createState()
+        await state.putAccount(owner, accountWith(KNOWN))
+        if (checkpoint) await state.checkpoint()
+        const copy = state.shallowCopy()
+        assert.strictEqual(await copy.tokenIdExists(KNOWN), !cached)
+        assert.strictEqual((await copy.getAccount(owner)) !== undefined, !cached)
+        if (checkpoint) await state.revert()
+        assert.isTrue(await state.tokenIdExists(KNOWN))
+      },
+    )
+
+    it.each([false, true])(
       'copies committed IDs independently, downlevelCaches=%s',
       async (downlevel) => {
         const state = createState()

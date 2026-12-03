@@ -1,6 +1,6 @@
 import { createBinaryTree } from '@tvmjs/binarytree'
 import { Account, Address, bytesToBigInt, setLengthLeft } from '@tvmjs/util'
-import { assert, describe, it } from 'vitest'
+import { assert, describe, expect, it, vi } from 'vitest'
 
 import { CacheType } from '../src/cache/types.ts'
 import { Caches, StatefulBinaryTreeStateManager } from '../src/index.ts'
@@ -36,6 +36,18 @@ describe.each([CacheType.ORDERED_MAP, CacheType.LRU])(
 
       for (const sm of [state, direct]) await sm.putCode(address, Uint8Array.of(0x60, 0x01, 0))
       assert.deepEqual(await state.getStateRoot(), await direct.getStateRoot())
+    })
+
+    it('retries a failed storage flush with the original dirty entries', async () => {
+      const { tree, state } = await createState()
+      await state.putAccount(address, new Account(0n, 1n))
+      await state.flush()
+      await state.putStorage(address, slot, value)
+      vi.spyOn(tree, 'put').mockRejectedValueOnce(new Error('storage write failed'))
+      await expect(state.flush()).rejects.toThrow('storage write failed')
+      await state.flush()
+      const reader = new StatefulBinaryTreeStateManager({ tree })
+      assert.strictEqual(bytesToBigInt(await reader.getStorage(address, slot)), 42n)
     })
 
     it('orders cache writes after an in-progress flush', async () => {

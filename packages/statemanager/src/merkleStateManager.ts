@@ -1157,7 +1157,9 @@ export class MerkleStateManager implements StateManagerInterface {
       ...this._tokenRegistryParentNamespaces.map((namespace) => namespace.slice()),
     ]
     copy._tokenIds = new Map(this._tokenIds)
-    copy._tokenIdsCache = new Map(this._preCheckpointTokenIdsCache ?? this._tokenIdsCache)
+    if (this._caches?.account === undefined) {
+      copy._tokenIdsCache = new Map(this._preCheckpointTokenIdsCache ?? this._tokenIdsCache)
+    }
     copy._tokenIdsIsComplete = this._tokenIdsIsCompleteStack[0] ?? this._tokenIdsIsComplete
     copy._tokenIdsByRoot = new Map()
     const currentRootHex = bytesToHex(copy._trie.root())

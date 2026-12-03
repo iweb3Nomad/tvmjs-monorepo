@@ -532,7 +532,7 @@ export class StatefulBinaryTreeStateManager implements StateManagerInterface {
   }
 
   private async flushCaches(): Promise<void> {
-    const codeItems = this._caches?.code?.flush() ?? []
+    const codeItems = this._caches?.code?.pendingWrites() ?? []
     for (const item of codeItems) {
       const addr = createAddressFromString(`0x${item[0]}`)
 
@@ -544,7 +544,8 @@ export class StatefulBinaryTreeStateManager implements StateManagerInterface {
       await this._writeCodeToTree(addr, code)
     }
 
-    const storageItems = this._caches?.storage?.flush() ?? []
+    this._caches?.code?.markFlushed(codeItems)
+    const storageItems = this._caches?.storage?.pendingWrites() ?? []
     for (const item of storageItems) {
       const address = createAddressFromString(`0x${item[0]}`)
       const keyHex = item[1]
@@ -561,7 +562,8 @@ export class StatefulBinaryTreeStateManager implements StateManagerInterface {
       }
     }
 
-    const accountItems = this._caches?.account?.flush() ?? []
+    this._caches?.storage?.markFlushed(storageItems)
+    const accountItems = this._caches?.account?.pendingWrites() ?? []
     for (const item of accountItems) {
       const address = createAddressFromString(`0x${item[0]}`)
       const elem = item[1]
@@ -572,6 +574,7 @@ export class StatefulBinaryTreeStateManager implements StateManagerInterface {
         await this._writeAccountToTree(address, account)
       }
     }
+    this._caches?.account?.markFlushed(accountItems)
   }
 
   async getComputedValue(

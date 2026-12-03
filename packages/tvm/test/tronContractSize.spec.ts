@@ -174,7 +174,7 @@ describe.each([TronMainnet, TronNile, TronShasta])('TRON code deposit on $name',
       100000n,
       'invalid bytecode deployed',
       100000n,
-      0,
+      1,
     ],
     ['large REVERT data', hexToBytes('0x6160016000fd'), 100000n, 'revert', 3468n, 24577],
   ] as const)('rolls back %s', async (_name, data, gasLimit, error, energy, returnSize) => {

@@ -12,6 +12,7 @@ import { assert, afterEach, beforeEach, describe, it, vi } from 'vitest'
 
 import { accountsFromMnemonic, resolveConfig } from '../../src/config.ts'
 import { Clock } from '../../src/core/clock.ts'
+import { TransactionRejectedError } from '../../src/core/mining.ts'
 import { NodeCore } from '../../src/core/node.ts'
 import { BlockTimeChangeError } from '../../src/index.ts'
 import type { TronNode } from '../../src/node.ts'
@@ -846,6 +847,27 @@ describe('instant and interval transaction mining', () => {
       assert.isEmpty(await info(tx.txID))
     },
   )
+
+  it('rebuilds admission state after draining a rejected candidate without sealing a block', async () => {
+    await setInterval(60)
+    const originalHead = (await head()).block_header.raw_data.number
+    const held = await balance(owner)
+    const rejected = await transfer(held - 1_000_000)
+    await send(rejected)
+    vi.spyOn(nodeCore(node), 'execute').mockRejectedValueOnce(
+      new TransactionRejectedError('packing rejected'),
+    )
+    await setInterval(0)
+    assert.strictEqual((await head()).block_header.raw_data.number, originalHead)
+    assert.strictEqual(nodeCore(node).pendingSize(), 0)
+    assert.isEmpty(await info(rejected.txID))
+
+    await setInterval(60)
+    const next = await transfer(2_000_000)
+    await send(next)
+    await mine()
+    assert.strictEqual((await info(next.txID)).blockNumber, originalHead + 1)
+  })
 
   it('rejects cumulative overspending at admission without undoing earlier or blocking later transactions', async () => {
     await setInterval(5)

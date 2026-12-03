@@ -3,6 +3,10 @@
 
 ## 1.1.0
 
+- Keep ordinary TRX transfers out of creator Energy reservations and report the projected resource windows for Stake 2.0 accounts.
+- Report paid memory expansion and aborted call frames in diagnostic traces. Preserve deployment return bytes and decode Solidity errors only on revert.
+- Rebuild pending balances after dropping a transaction during a mining mode change.
+
 - Apply the configured Energy limit fork height to transaction budgets and legacy origin settlement. Preserve the fee limit in sun for pre-fork staked callers.
 
 - Add a configurable HTTP stability workload with signed transactions, historical diagnostic traces, per-batch reference reconciliation and process memory monitoring. Yield between queued writes during sustained load so timers and I/O can run.

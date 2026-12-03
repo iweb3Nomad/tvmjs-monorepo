@@ -33,10 +33,8 @@ const EXTCALL_TARGET_MAX = BigInt(2) ** BigInt(8 * 20) - BigInt(1)
  */
 function setCallGasLimit(runState: RunState, gas: bigint, requestedGas: bigint): bigint {
   const gasLeft = runState.interpreter.getGasLeft()
-  if (gas > gasLeft) {
-    trap(TVMError.errorMessages.OUT_OF_GAS)
-  }
-  runState.messageGasLimit = maxCallGas(requestedGas, gasLeft - gas)
+  // runStep traces and charges this cost before entering the call handler.
+  runState.messageGasLimit = gas < gasLeft ? maxCallGas(requestedGas, gasLeft - gas) : 0n
   return gas
 }
 

@@ -547,6 +547,23 @@ describe('debug_traceTransaction diagnostic tracer', () => {
     assert.strictEqual(diagnostic.failure?.location.pc, 5)
   })
 
+  it.each([
+    // MSTORE expands to two words. The following RETURNDATACOPY fails during gas calculation.
+    { code: '60016000600060006020523e', opcode: 'RETURNDATACOPY', words: 2 },
+    // The first MSTORE is paid. The second cannot pay for expanding to offset 1024.
+    { code: '6000600052600061040052', opcode: 'MSTORE', words: 1 },
+  ])('counts paid memory on $opcode out of energy', async ({ code, opcode, words }) => {
+    const { txid } = await runContract(code, {
+      feeLimit: 30 * node.config.chainParameters.energyFee,
+    })
+    const trace = await node.debug.traceTransaction(txid, { tracer: 'diagnostic' })
+    assert.strictEqual(trace.code, 'OUT_OF_ENERGY')
+    assert.strictEqual(trace.failure?.location.opcode, opcode)
+    assert.strictEqual(trace.energy.memory, String(words * 3))
+    assert.strictEqual(trace.metrics.peakMemoryBytes, words * 32)
+    assert.strictEqual(BigInt(trace.energy.execution) + BigInt(trace.energy.memory), 30n)
+  })
+
   it.each(['structLogger', 'diagnostic'] as const)(
     'checks the deadline after a step-free precompile (%s)',
     async (tracer) => {

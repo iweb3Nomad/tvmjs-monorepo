@@ -15,7 +15,6 @@ import {
   isHexString,
 } from '@tvmjs/util'
 
-import { generateCliqueBlockExtraData } from '../consensus/clique.ts'
 import {
   genTransactionsTrieRoot,
   genWithdrawalsTrieRoot,
@@ -26,6 +25,7 @@ import {
   createBlockHeader,
   createBlockHeaderFromBytesArray,
   createBlockHeaderFromRPC,
+  createSealedCliqueBlockHeader,
   executionPayloadFromBeaconPayload,
 } from '../index.ts'
 
@@ -49,14 +49,15 @@ import type {
  * @returns a new {@link Block} object
  */
 export function createBlock(blockData: BlockData = {}, opts?: BlockOptions): Block {
-  const {
-    header: headerData,
-    transactions: txsData,
-    uncleHeaders: uhsData,
-    withdrawals: withdrawalsData,
-  } = blockData
+  return createBlockWithHeader(createBlockHeader(blockData.header, opts), blockData, opts)
+}
 
-  const header = createBlockHeader(headerData, opts)
+function createBlockWithHeader(
+  header: Block['header'],
+  blockData: BlockData,
+  opts?: BlockOptions,
+): Block {
+  const { transactions: txsData, uncleHeaders: uhsData, withdrawals: withdrawalsData } = blockData
 
   // parse transactions
   const transactions = []
@@ -398,23 +399,6 @@ export function createSealedCliqueBlock(
   cliqueSigner: Uint8Array,
   opts: BlockOptions = {},
 ): Block {
-  const sealedCliqueBlock = createBlock(blockData, {
-    ...opts,
-    freeze: false,
-    skipConsensusFormatValidation: true,
-  })
-  ;(sealedCliqueBlock.header.extraData as any) = generateCliqueBlockExtraData(
-    sealedCliqueBlock.header,
-    cliqueSigner,
-  )
-  if (!opts.skipConsensusFormatValidation) {
-    // We need to validate the consensus format here since we skipped it when constructing the block
-    sealedCliqueBlock.header['_consensusFormatValidation']()
-  }
-  if (opts.freeze ?? true) {
-    for (const tx of sealedCliqueBlock.transactions) Object.freeze(tx)
-    Object.freeze(sealedCliqueBlock.header)
-    Object.freeze(sealedCliqueBlock)
-  }
-  return sealedCliqueBlock
+  const header = createSealedCliqueBlockHeader(blockData.header, cliqueSigner, opts)
+  return createBlockWithHeader(header, blockData, opts)
 }

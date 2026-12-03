@@ -794,31 +794,17 @@ export class TVM implements TVMInterface {
     }
 
     // TRON charges code deposit Energy without an EIP-170 runtime size limit.
-    if (totalGas <= message.gasLimit) {
-      if (
-        !result.exceptionError &&
-        this.common.isActivatedEIP(3541) &&
-        result.returnValue[0] === FORMAT
-      ) {
-        if (!this.common.isActivatedEIP(3540)) {
-          result = { ...result, ...INVALID_BYTECODE_RESULT(message.gasLimit) }
-        } else if (
-          // TODO check if this is correct
-          // Also likely cleanup this eofCallData stuff
-          /*(message.depth > 0 && message.eofCallData === undefined) ||
-          (message.depth === 0 && !isEOF(message.code))*/
-          !isEOF(message.code)
-        ) {
-          // TODO the message.eof was flagged for this to work for this first
-          // Running into Legacy mode: unable to deploy EOF contract
-          result = { ...result, ...INVALID_BYTECODE_RESULT(message.gasLimit) }
-        } else {
-          // 3541 is active and current runtime mode is EOF
-          result.executionGasUsed = totalGas
-        }
-      } else {
-        result.executionGasUsed = totalGas
-      }
+    if (
+      !result.exceptionError &&
+      this.common.isActivatedEIP(3541) &&
+      result.returnValue[0] === FORMAT &&
+      (!this.common.isActivatedEIP(3540) || !isEOF(message.code))
+    ) {
+      // Java records invalid code before checking the deposit and keeps HReturn.
+      result.executionGasUsed = message.gasLimit
+      result.exceptionError = new TVMError(TVMError.errorMessages.INVALID_BYTECODE_RESULT)
+    } else if (totalGas <= message.gasLimit) {
+      result.executionGasUsed = totalGas
     } else {
       // TRON reverts failed code deposits; Frontier's partial creation is unsupported.
       if (this.DEBUG) {

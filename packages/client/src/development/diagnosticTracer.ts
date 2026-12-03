@@ -192,7 +192,6 @@ interface ActiveFrame {
   to?: string
   codeAddress?: string
   steps: number
-  lastPreGasMemoryWords: bigint
   expandedMemoryWords: bigint
   lastStep?: StepSnapshot
   lastDirectChild?: ChildOutcome
@@ -769,7 +768,6 @@ export class DiagnosticTracer {
       to,
       codeAddress,
       steps: 0,
-      lastPreGasMemoryWords: 0n,
       expandedMemoryWords: 0n,
     }
     this.activeStack.push(frame)
@@ -791,7 +789,6 @@ export class DiagnosticTracer {
     const frame = this.activeStack[this.activeStack.length - 1]
     if (frame !== undefined) {
       frame.steps++
-      frame.lastPreGasMemoryWords = step.memoryWordCount
       frame.expandedMemoryWords = step.expandedMemoryWordCount ?? step.memoryWordCount
       frame.lastStep = {
         pc: step.pc,
@@ -860,19 +857,14 @@ export class DiagnosticTracer {
       this.precompileEnergy += execResult.executionGasUsed
     } else {
       const runState = execResult.runState
-      if (err?.error === 'out of gas') {
-        this.memoryEnergy += memoryCostOfWords(frame.lastPreGasMemoryWords, this.vm)
-      } else if (timedOut) {
-        // A transaction timeout unwinds after the opcode (or its child) started executing.
-        this.memoryEnergy += memoryCostOfWords(frame.expandedMemoryWords, this.vm)
-        const memBytes = frame.expandedMemoryWords * 32n
+      // Timeouts unwind after the opcode started, without returning an interpreter state.
+      const words = timedOut
+        ? frame.expandedMemoryWords
+        : (runState?.exceptionMemoryWordCount ?? runState?.memoryWordCount)
+      if (words !== undefined) {
+        this.memoryEnergy += memoryCostOfWords(words, this.vm)
+        const memBytes = words * 32n
         if (memBytes > this.peakMemoryBytes) this.peakMemoryBytes = memBytes
-      } else if (runState !== undefined) {
-        this.memoryEnergy += runState.highestMemCost
-        const memBytes = runState.memoryWordCount * 32n
-        if (memBytes > this.peakMemoryBytes) {
-          this.peakMemoryBytes = memBytes
-        }
       }
     }
 
