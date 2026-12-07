@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/)
 
 ## 1.3.0
 
+- Expose the Merkle checkpoint depth and isolate storage tries from account-trie pruning and root persistence, preserving rollback nodes without persisting storage roots as world roots.
+- Clear token-registry checkpoint snapshots when an outer commit consumes its checkpoint, and use the pre-checkpoint snapshot when shallow-copying an open checkpoint.
 - Keep copied TRC-10 registrations consistent with accounts at the copied trie root, including writes made before a flush.
 - Retain pending binary tree cache writes when flushing to the tree fails so callers can retry.
 

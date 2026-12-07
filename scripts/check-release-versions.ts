@@ -141,6 +141,11 @@ for (const { dir, manifest } of packages) {
     : undefined
   if (previous !== undefined && previousVersion === undefined) errors.push(`${manifest.name}: baseline version is not valid semver: ${previous.version}`)
   if (versionOrder !== undefined && versionOrder < 0) errors.push(`${manifest.name}: version must increase, ${previous!.version} -> ${manifest.version} is a downgrade`)
+  if (previous !== undefined && previous.version !== manifest.version && versionOrder === 0) {
+    errors.push(
+      `${manifest.name}: version must have higher SemVer precedence than ${previous.version}; build metadata alone does not constitute a release`,
+    )
+  }
   // Conditional export priority follows the property order in the manifest.
   const entryPointsChanged =
     previous !== undefined &&
@@ -154,14 +159,25 @@ for (const { dir, manifest } of packages) {
     runtimeSections.some((section) => !isDeepStrictEqual(previous[section] ?? {}, manifest[section] ?? {}))
   const packagingChanged = previous !== undefined && !isDeepStrictEqual(releaseManifest(previous), releaseManifest(manifest))
   const needsRelease = sourceChanged || dependenciesChanged || entryPointsChanged || packagingChanged
-  if (previous && needsRelease && versionOrder === 0) {
+  if (previous && previous.version === manifest.version && needsRelease && versionOrder === 0) {
     errors.push(
       `${manifest.name}: source, production configuration or release manifest changed since the common ancestor with ${baseline}, but version has not increased from ${previous.version}`,
     )
   }
   if (!previous || previous.version !== manifest.version) {
+    const changeReason = !previous
+      ? 'new package'
+      : sourceChanged
+        ? 'source/config changes'
+        : entryPointsChanged
+          ? 'entry point changes'
+          : dependenciesChanged
+            ? 'dependency update'
+            : packagingChanged
+              ? 'release manifest changes'
+              : 'manual version bump'
     releases.push(
-      `${manifest.name}: ${previous?.version ?? '(new)'} -> ${manifest.version} (${sourceChanged ? 'source/config changes' : entryPointsChanged ? 'entry point changes' : packagingChanged ? 'release manifest changes' : 'dependency update'})`,
+      `${manifest.name}: ${previous?.version ?? '(new)'} -> ${manifest.version} (${changeReason})`,
     )
   }
 }

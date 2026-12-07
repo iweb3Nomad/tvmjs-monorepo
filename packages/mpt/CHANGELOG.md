@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/)
 
 ## 1.0.3
 
+- Allow `TrieShallowCopyOpts` to override node pruning and root persistence for an individual shallow copy.
 - Verify and restore proof roots when the trie database uses a key prefix.
 
 - Preserve a shared extension when an insertion splits one of its paths in a pruned trie.

@@ -4,6 +4,9 @@
 ## 1.1.0
 
 - Normalize every `wallet/broadcasthex` raw-data representation before computing the transaction ID or storing `raw_data_hex`, so single-fragment and fragmented protobuf inputs use the same canonical bytes.
+- Preserve `CreateSmartContract.code_hash` and `trx_hash` during encoding even when `version` is absent.
+- Wrap unexpected errors from shared debug replay APIs as `TraceReplayError`, preserving the original error as `cause` and exposing the `REPLAY` reason.
+- Reserve diagnostic trace budget for failed `CREATE` return data and derive failure scope from actual propagation while retaining direct caller-abort attribution.
 
 - Reject binary transactions when the protobuf decoder cannot represent a contract parameter as an exact integer.
 
