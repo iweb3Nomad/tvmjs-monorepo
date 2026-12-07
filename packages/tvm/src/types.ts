@@ -208,6 +208,7 @@ export type TVMEvent = {
 export interface TVMInterface {
   common: Common
   journal: {
+    readonly checkpointDepth: number
     commit(): Promise<void>
     revert(): Promise<void>
     checkpoint(): Promise<void>

@@ -10,6 +10,91 @@ import { createTestDB, generateBlockchain, generateConsecutiveBlock, powCommon }
 import type { Block } from '@tvmjs/block'
 
 describe('blockchain test', () => {
+  it.skipIf(typeof window !== 'undefined')(
+    'rejects a nested iterator that would release an enclosing lock',
+    async () => {
+      const { blockchain, blocks } = await generateBlockchain(3)
+      let signal!: () => void
+      const ready = new Promise<void>((resolve) => {
+        signal = resolve
+      })
+      const order: string[] = []
+      const outside = ready.then(async () => {
+        await blockchain.setIteratorHead('outside', blocks[0].hash())
+        order.push('outside')
+      })
+      await blockchain.iterator(
+        'outer',
+        async () => {
+          signal()
+          await expect(blockchain.iterator('inner', () => {}, 1, true)).rejects.toThrow(
+            /nested iterator/,
+          )
+          await new Promise((resolve) => setTimeout(resolve, 0))
+          assert.deepEqual(order, [])
+          order.push('outer finished')
+        },
+        1,
+      )
+      await outside
+      assert.deepEqual(order, ['outer finished', 'outside'])
+    },
+  )
+
+  it.each([false, true])(
+    'honors an explicit reset to the original cursor (copy=%s)',
+    async (copy) => {
+      const { blockchain, blocks } = await generateBlockchain(4)
+      const original = blocks[1].hash()
+      await blockchain.setIteratorHead('reset', original)
+      const seen: bigint[] = []
+      await blockchain.iterator(
+        'reset',
+        async (block, _reorg, context) => {
+          seen.push(block.header.number)
+          if (seen.length === 1)
+            await context!.setIteratorHead('reset', copy ? original.slice() : original)
+        },
+        2,
+      )
+      assert.deepEqual(seen, [2n, 2n])
+    },
+  )
+
+  it('continues from a valid callback cursor after deleting the current height', async () => {
+    const { blockchain, blocks } = await generateBlockchain(6)
+    await blockchain.setIteratorHead('rewind', blocks[3].hash())
+    const seen: bigint[] = []
+    const count = await blockchain.iterator('rewind', async (block, _reorg, context) => {
+      seen.push(block.header.number)
+      if (block.header.number === 4n) {
+        await context!.delBlock(block.hash())
+        await context!.setIteratorHead('rewind', blocks[1].hash())
+      }
+    })
+    assert.deepEqual(seen, [4n, 2n, 3n])
+    assert.strictEqual(count, 3, 'count includes every callback execution')
+    assert.strictEqual((await blockchain.getIteratorHead('rewind')).header.number, 3n)
+  })
+
+  it('counts a deleted block against maxBlocks before following the rewound cursor', async () => {
+    const { blockchain, blocks } = await generateBlockchain(6)
+    await blockchain.setIteratorHead('rewind-limited', blocks[3].hash())
+    const seen: bigint[] = []
+    const count = await blockchain.iterator(
+      'rewind-limited',
+      async (block, _reorg, context) => {
+        seen.push(block.header.number)
+        await context!.delBlock(block.hash())
+        await context!.setIteratorHead('rewind-limited', blocks[1].hash())
+      },
+      1,
+    )
+
+    assert.deepEqual(seen, [4n])
+    assert.strictEqual(count, 1)
+  })
+
   it.each([false, true])(
     'preserves the outer chain lock across another iterator, released=%s',
     async (released) => {

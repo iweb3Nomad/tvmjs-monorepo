@@ -441,7 +441,9 @@ export class TVM implements TVMInterface {
         }
       }
       toAccount = new Account()
-      toAccount.activePermissions = createDefaultTronPermissions(message.to.bytes)
+      if (message.value !== BIGINT_0 || message.tokenValue !== BIGINT_0) {
+        toAccount.activePermissions = createDefaultTronPermissions(message.to.bytes)
+      }
     }
     // Supplied bytecode needs an account for its execution context. Empty calls
     // and precompiles without a transfer must not create a missing recipient.
@@ -1180,8 +1182,12 @@ export class TVM implements TVMInterface {
 
     const commit = async (state: CheckpointState) => {
       if (state.journal) {
-        await this.journal.commit()
-        state.journal = false
+        const depth = this.journal.checkpointDepth
+        try {
+          await this.journal.commit()
+        } finally {
+          if (this.journal.checkpointDepth < depth) state.journal = false
+        }
       }
       if (state.transientStorage) {
         this.transientStorage.commit()
@@ -1197,11 +1203,13 @@ export class TVM implements TVMInterface {
       let revertError: unknown
 
       if (state.journal) {
+        const depth = this.journal.checkpointDepth
         try {
           await this.journal.revert()
-          state.journal = false
         } catch (error) {
           revertError = error
+        } finally {
+          if (this.journal.checkpointDepth < depth) state.journal = false
         }
       }
       if (state.transientStorage) {

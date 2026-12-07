@@ -117,6 +117,7 @@ export class Blockchain implements BlockchainInterface {
    * non-verified blocks (for instance in the VM).
    */
   private _heads: { [key: string]: Uint8Array }
+  private readonly _iteratorHeadUpdates = new Map<string, symbol>()
 
   private _lock: Lock
 
@@ -1121,6 +1122,10 @@ export class Blockchain implements BlockchainInterface {
     const callbackStorage = releaseLockOnCallback
       ? await getBlockchainAsyncLocalStorage()
       : undefined
+    const owner = this._lockState.owner
+    if (owner !== undefined && callbackStorage?.getStore()?.has(owner)) {
+      throw EthereumJSErrorWithoutCode('Cannot release the blockchain lock from a nested iterator')
+    }
     return this.runWithLock<number>(async (): Promise<number> => {
       let headHash = this._heads[name] ?? this.genesisBlock.hash()
 
@@ -1139,6 +1144,7 @@ export class Blockchain implements BlockchainInterface {
           try {
             const nextBlock = await this.getBlock(nextBlockNumber)
             const previousHead = this._heads[name]
+            const previousUpdate = this._iteratorHeadUpdates.get(name)
             const savedContext = this._lockState.owner
             if (releaseLockOnCallback === true) {
               this._lockState.owner = undefined
@@ -1172,14 +1178,32 @@ export class Blockchain implements BlockchainInterface {
 
             // Check whether nextBlock was deleted during onBlock
             const canonicalHash = await this.safeNumberToHash(nextBlockNumber)
+            const headMoved =
+              this._heads[name] !== previousHead ||
+              this._iteratorHeadUpdates.get(name) !== previousUpdate
             if (canonicalHash === false) {
-              // The block was deleted from the canonical chain. Abort iteration immediately
-              // so the iterator cursor does not point to a deleted block.
+              // A callback may delete this height and select an earlier valid
+              // cursor. Resume there, but never repeat a deleted block by default.
+              if (headMoved && this._heads[name] !== undefined) {
+                const movedHead = this._heads[name]
+                const number = await this.dbManager.hashToNumber(movedHead)
+                const canonical = number === undefined ? false : await this.safeNumberToHash(number)
+                if (canonical !== false && equalsBytes(canonical, movedHead)) {
+                  const next = number! + BIGINT_1
+                  if ((await this.safeNumberToHash(next)) !== false) {
+                    headHash = movedHead
+                    nextBlockNumber = next
+                    reorg = true
+                    blocksRanCounter++
+                    continue
+                  }
+                }
+              }
               break
             }
 
             reorg = !equalsBytes(canonicalHash, nextBlock.hash())
-            if (reorg || this._heads[name] !== previousHead) {
+            if (reorg || headMoved) {
               // A reorg or a callback can move the cursor even on the first iteration.
               headHash = this._heads[name] ?? this.genesisBlock.hash()
               nextBlockNumber = (await this.dbManager.hashToNumber(headHash))! + BIGINT_1
@@ -1214,6 +1238,7 @@ export class Blockchain implements BlockchainInterface {
     await this.runWithLock<void>(async () => {
       this._heads[tag] = headHash
       await this._saveHeads()
+      this._iteratorHeadUpdates.set(tag, Symbol(tag))
     }, lockContext)
   }
 

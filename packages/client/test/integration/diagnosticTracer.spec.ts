@@ -131,6 +131,44 @@ describe('debug_traceTransaction diagnostic tracer', () => {
     return { txid: tx.txID, contract }
   }
 
+  it('budgets non-REVERT CREATE failure fingerprints before copying their payload', async () => {
+    const tightNode = await TronNode.create({ runtime: { maxTraceBytes: 65536 } })
+    const tightProvider = new TronProvider(tightNode)
+    const [owner, target] = (await tightNode.admin.accounts()).privateKeys.map(
+      (key) => TronWeb.address.fromPrivateKey(key) as string,
+    )
+    await tightNode.tre.unlockedAccounts([owner])
+    // CREATE returns a 1 MiB runtime, exceeding the code size limit without REVERT.
+    await tightNode.tre.setAccountCode(target, '6006600d5f3960065f5ff05000621000005ff3')
+    const built = await tightProvider.request({
+      method: 'wallet/triggersmartcontract',
+      params: {
+        owner_address: owner,
+        contract_address: target,
+        data: '00',
+        fee_limit: 1_000_000_000,
+      },
+    })
+    const tx = built.transaction!
+    assert.isTrue(
+      (await tightProvider.request({ method: 'wallet/broadcasttransaction', params: tx })).result,
+    )
+    const root = await nodeCore(tightNode).stateManager.getStateRoot()
+    await expect(
+      tightNode.debug.traceTransaction(tx.txID, {
+        tracer: 'diagnostic',
+        tracerConfig: { maxReturnDataBytes: 1048576 },
+      }),
+    ).rejects.toMatchObject({ reason: 'BUDGET' })
+    const hashed = await tightNode.debug.traceTransaction(tx.txID, {
+      tracer: 'diagnostic',
+      tracerConfig: { maxReturnDataBytes: 4096 },
+    })
+    assert.isTrue(hashed.failed)
+    assert.strictEqual(hashed.metrics.failedInternalCalls, 1)
+    assert.deepEqual(await nodeCore(tightNode).stateManager.getStateRoot(), root)
+  })
+
   it('preserves structLogger default behavior while providing diagnostic JSON via all boundaries', async () => {
     // Write storage slot 0 = 42, read slot 0, MSTORE 1 at 0, emit LOG1(0, 32, 0xaa), stop
     const { txid, contract } = await runContract('602a60005560005450600160005260aa60206000a100', {

@@ -3,6 +3,8 @@
 
 ## 1.1.0
 
+- Normalize every `wallet/broadcasthex` raw-data representation before computing the transaction ID or storing `raw_data_hex`, so single-fragment and fragmented protobuf inputs use the same canonical bytes.
+
 - Reject binary transactions when the protobuf decoder cannot represent a contract parameter as an exact integer.
 
 - Keep ordinary TRX transfers out of creator Energy reservations and report the projected resource windows for Stake 2.0 accounts.

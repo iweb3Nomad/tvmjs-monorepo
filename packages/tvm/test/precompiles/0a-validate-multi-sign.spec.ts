@@ -20,6 +20,48 @@ const precompileContractAddr = '000000000000000000000000000000000000000a'
 describe.each([TronMainnet, TronNile, TronShasta])(
   'Precompiles: VALIDATE-MULTI-SIGN on $name',
   (chain) => {
+    it('does not grant active permissions to a synthetic zero-value contract context', async () => {
+      const recipient = utils.accounts.generateAccount()
+      const address = createAddressFromString(`0x${recipient.address.hex.slice(2)}`)
+      const hash = new Uint8Array(32).fill(7)
+      const digest = sha256(
+        concatBytes(
+          hexToBytes(`0x${recipient.address.hex}`),
+          setLengthLeft(bigIntToBytes(2n), 4),
+          hash,
+        ),
+      )
+      const data = hexToBytes(
+        utils.abi.encodeParamsV2ByABI(
+          {
+            type: 'function',
+            name: 'validateMultiSign',
+            inputs: [
+              { name: 'owner', type: 'address' },
+              { name: 'id', type: 'uint256' },
+              { name: 'hash', type: 'bytes32' },
+              { name: 'signatures', type: 'bytes[]' },
+            ],
+          },
+          [recipient.address.hex, 2n, hash, [sign(digest, `0x${recipient.privateKey}`)]],
+        ) as `0x${string}`,
+      )
+      for (const existing of [false, true]) {
+        const tvm = await createTVM({ common: new Common({ chain }) })
+        if (existing) await tvm.stateManager.putAccount(address, createAccount({}))
+        const result = await tvm.runCall({
+          to: address,
+          code: hexToBytes('0x36600060003760206000366000600a5afa5060206000f3'),
+          data,
+          value: 0n,
+          gasLimit: 1_000_000n,
+        })
+        assert.isUndefined(result.execResult.exceptionError)
+        assert.deepEqual(result.execResult.returnValue, getError())
+        assert.deepEqual((await tvm.stateManager.getAccount(address))?.activePermissions, [])
+      }
+    })
+
     it.each(['transfer', 'selfdestruct'])(
       'stores default permissions for a new %s recipient',
       async (kind) => {

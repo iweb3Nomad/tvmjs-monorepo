@@ -101,6 +101,10 @@ export class MerkleStateManager implements StateManagerInterface {
 
   protected _checkpointCount: number
 
+  get checkpointDepth(): number {
+    return this._checkpointCount
+  }
+
   private keccakFunction: Function
 
   /**
@@ -369,7 +373,13 @@ export class MerkleStateManager implements StateManagerInterface {
     let storageTrie = this._storageTries[addressHex]
     if (storageTrie === undefined) {
       const keyPrefix = this._prefixStorageTrieKeys ? addressBytes.slice(0, 7) : undefined
-      storageTrie = this._trie.shallowCopy(false, { keyPrefix })
+      // Storage nodes share the account trie's database but not its checkpoints.
+      // Retain old nodes for rollback and leave the persisted world root alone.
+      storageTrie = this._trie.shallowCopy(false, {
+        keyPrefix,
+        useNodePruning: false,
+        useRootPersistence: false,
+      })
       if (rootAccount !== undefined) {
         storageTrie.root(rootAccount.storageRoot)
       } else {
@@ -560,9 +570,11 @@ export class MerkleStateManager implements StateManagerInterface {
         }
       }
     } else {
-      await this.flush()
       this.originalStorageCache.clear()
       this._preCheckpointTokenIdsCache = undefined
+      // The checkpoint is already consumed. A failed flush must not leave a
+      // pre-checkpoint token snapshot attached to the newly committed root.
+      await this.flush()
       // Only the outermost commit makes registrations permanent. Nested commits
       // keep them in the cache so an enclosing revert can still discard them.
       this._tokenIdsCache.forEach((v, k) => this._tokenIds.set(k, v))
@@ -958,7 +970,7 @@ export class MerkleStateManager implements StateManagerInterface {
     const trie = this._trie.shallowCopy()
     trie.root(root)
     try {
-      await trie.walkTrie(root, async (_nodeRef, node, nibbles, walkController) => {
+      await trie.walkTrie(root, (_nodeRef, node, nibbles, walkController) => {
         const value =
           node instanceof LeafMPTNode || node instanceof BranchMPTNode ? node.value() : null
         if (value !== null && value.length > 0) {
@@ -1158,7 +1170,11 @@ export class MerkleStateManager implements StateManagerInterface {
     ]
     copy._tokenIds = new Map(this._tokenIds)
     if (this._caches?.account === undefined) {
-      copy._tokenIdsCache = new Map(this._preCheckpointTokenIdsCache ?? this._tokenIdsCache)
+      copy._tokenIdsCache = new Map(
+        this._checkpointCount > 0
+          ? (this._preCheckpointTokenIdsCache ?? this._tokenIdsCache)
+          : this._tokenIdsCache,
+      )
     }
     copy._tokenIdsIsComplete = this._tokenIdsIsCompleteStack[0] ?? this._tokenIdsIsComplete
     copy._tokenIdsByRoot = new Map()

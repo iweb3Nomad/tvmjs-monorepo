@@ -887,6 +887,15 @@ export class DiagnosticTracer {
         const capturedBytes = Math.min(execResult.returnValue.length, this.maxReturnDataBytes)
         // Reserve budget before allocating hex strings, decoded text and copied fingerprint.
         this.budget.reserve(256 + capturedBytes * 8)
+      } else {
+        // Non-REVERT CREATE failures can retain large return data too. REVERT's
+        // reservation above already covers its fingerprint as well as decoded text.
+        this.budget.reserve(
+          64 +
+            (execResult.returnValue.length <= this.maxReturnDataBytes
+              ? execResult.returnValue.length
+              : 32),
+        )
       }
       const decodedRevert = wantsRevertDecode
         ? decodeRevertData(execResult.returnValue, this.maxReturnDataBytes)
@@ -1163,8 +1172,9 @@ export class DiagnosticTracer {
       const isPropagated =
         propagatedSource !== undefined &&
         (item === propagatedSource || item.propagatedRoot === propagatedSource)
-      const scope: DiagnosticFailure['scope'] =
-        isPropagated || item.abortsCaller ? 'propagated_internal_call' : 'caught_internal_call'
+      const scope: DiagnosticFailure['scope'] = isPropagated
+        ? 'propagated_internal_call'
+        : 'caught_internal_call'
       internalFailures.push({
         code: item.code,
         category: item.category,

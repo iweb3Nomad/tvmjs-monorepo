@@ -70,6 +70,10 @@ export class StatefulBinaryTreeStateManager implements StateManagerInterface {
 
   protected _checkpointCount: number
 
+  get checkpointDepth(): number {
+    return this._checkpointCount
+  }
+
   // Post-state provided from the executionWitness.
   // Should not update. Used for comparing our computed post-state with the canonical one.
   private _postState: BinaryTreeState = {}

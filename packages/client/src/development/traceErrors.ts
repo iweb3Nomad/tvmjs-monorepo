@@ -1,12 +1,17 @@
 export type TraceErrorReason = 'TIMEOUT' | 'BUDGET' | 'QUEUE_FULL' | 'UNAVAILABLE' | 'REPLAY'
+export interface TraceErrorOptions {
+  cause?: unknown
+}
 
 export class TraceError extends Error {
   readonly reason: TraceErrorReason
+  readonly cause?: unknown
 
-  constructor(message: string, reason: TraceErrorReason) {
+  constructor(message: string, reason: TraceErrorReason, options?: TraceErrorOptions) {
     super(message)
     this.name = new.target.name
     this.reason = reason
+    this.cause = options?.cause
   }
 }
 
@@ -29,7 +34,7 @@ export class TraceQueueFullError extends TraceError {
 }
 
 export class TraceReplayError extends TraceError {
-  constructor() {
-    super('trace replay failed', 'REPLAY')
+  constructor(options?: TraceErrorOptions) {
+    super('trace replay failed', 'REPLAY', options)
   }
 }

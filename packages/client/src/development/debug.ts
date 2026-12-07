@@ -8,7 +8,12 @@ import { parseBytes, parseInteger } from '../input.ts'
 import { InvalidParamsError } from '../provider.ts'
 import { DiagnosticTracer } from './diagnosticTracer.ts'
 import { TraceBudget } from './traceBudget.ts'
-import { TraceError, TraceQueueFullError, TraceTimeoutError } from './traceErrors.ts'
+import {
+  TraceError,
+  TraceQueueFullError,
+  TraceReplayError,
+  TraceTimeoutError,
+} from './traceErrors.ts'
 import { parseTraceTimeout } from './traceTimeout.ts'
 
 import type { InterpreterStep, TVMResult } from '@tvmjs/tvm'
@@ -556,6 +561,9 @@ export function createDebugApi(node: NodeCore): DebugApi {
         return await traceDiagnostic(vmCopy, record, node.runtime.maxTraceBytes, parsedOptions)
       }
       return await traceTransaction(vmCopy, record, node.runtime.maxTraceBytes, parsedOptions)
+    } catch (error) {
+      if (error instanceof TraceError || error instanceof InvalidParamsError) throw error
+      throw new TraceReplayError({ cause: error })
     } finally {
       activeAndQueuedTraces--
       traceLock.release()

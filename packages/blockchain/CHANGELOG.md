@@ -10,6 +10,8 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/)
 
 - Resume block iteration from the updated cursor when a callback moves it or triggers a reorganization.
 
+- Count callbacks that delete the current block and rewind the cursor toward `maxBlocks`, so the limit applies consistently to callback executions.
+
 - Preserve lock ownership across nested operations on multiple blockchain instances.
 - Retain the signer state preceding the Clique history window and restore ancestor signers from the snapshot for that block hash.
 

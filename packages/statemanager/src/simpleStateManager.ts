@@ -40,6 +40,10 @@ export class SimpleStateManager implements StateManagerInterface {
   public storageStack: Map<string, Uint8Array>[] = []
   private tokenIdStack: Set<bigint>[] = []
 
+  get checkpointDepth(): number {
+    return this.accountStack.length - 1
+  }
+
   originalStorageCache: {
     get(address: Address, key: Uint8Array): Promise<Uint8Array>
     clear(): void

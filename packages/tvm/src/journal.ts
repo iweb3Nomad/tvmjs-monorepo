@@ -41,6 +41,10 @@ export class Journal {
   private journalDiff!: [JournalHeight, JournalDiffItem][]
 
   private journalHeight: JournalHeight = 0
+
+  get checkpointDepth(): number {
+    return this.journalHeight
+  }
   private storageWrites = new Set<string>()
 
   public accessList?: Map<AddressString, Set<SlotString>>
@@ -103,9 +107,22 @@ export class Journal {
     }
   }
   async commit() {
-    await this.stateManager.commit()
-    this.journalHeight--
-    this.journalDiff.push([this.journalHeight, [new Set(), new Map(), new Set(), new Set()]])
+    const depth = this.stateManager.checkpointDepth
+    let committed = false
+    try {
+      await this.stateManager.commit()
+      committed = true
+    } finally {
+      if (
+        committed ||
+        (depth !== undefined &&
+          this.stateManager.checkpointDepth !== undefined &&
+          this.stateManager.checkpointDepth < depth)
+      ) {
+        this.journalHeight--
+        this.journalDiff.push([this.journalHeight, [new Set(), new Map(), new Set(), new Set()]])
+      }
+    }
   }
 
   async checkpoint() {
@@ -124,10 +141,24 @@ export class Journal {
   }
 
   async revert() {
-    // Do not mutate Journal bookkeeping until the StateManager has successfully reverted. This
-    // keeps both layers aligned and allows callers to retry a rejected revert.
-    await this.stateManager.revert()
+    const depth = this.stateManager.checkpointDepth
+    let reverted = false
+    try {
+      await this.stateManager.revert()
+      reverted = true
+    } finally {
+      if (
+        reverted ||
+        (depth !== undefined &&
+          this.stateManager.checkpointDepth !== undefined &&
+          this.stateManager.checkpointDepth < depth)
+      ) {
+        this.revertJournal()
+      }
+    }
+  }
 
+  private revertJournal() {
     // Loop backwards over the journal diff and stop if we are at a lower height than current journal height
     // During this process, delete all items.
     // TODO check this logic, if there is this array: height [4,3,4] and we revert height 4, then the final

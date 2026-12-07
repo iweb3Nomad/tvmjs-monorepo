@@ -1,13 +1,20 @@
 import { rejects } from 'node:assert/strict'
 import { Clock } from '../../src/core/clock.ts'
 import { nodeCore } from '../../src/core/nodeAccess.ts'
+import { requestWire } from '../../src/provider.ts'
 import { createNode } from '../createNode.ts'
 
 import { TronWeb, utils } from 'tronweb'
 import { assert, afterEach, beforeEach, describe, it, vi } from 'vitest'
 
 import { MAX_ACCOUNT_COUNT } from '../../src/config.ts'
-import { DEFAULT_BALANCE_SUN, TronNode, TronProvider, startHttpServer } from '../../src/index.ts'
+import {
+  DEFAULT_BALANCE_SUN,
+  TraceError,
+  TronNode,
+  TronProvider,
+  startHttpServer,
+} from '../../src/index.ts'
 
 import type { IntegerInput, StartedServer } from '../../src/index.ts'
 
@@ -219,7 +226,23 @@ describe('namespaced development APIs', () => {
       })
     const replay = vi.spyOn(core.vm, 'shallowCopy').mockResolvedValue(copy)
     try {
-      await rejects(node.debug.traceTransaction(txid), /trace storage unavailable/)
+      const isReplayError = (error: unknown) => {
+        assert.instanceOf(error, TraceError)
+        const replayError = error as TraceError
+        assert.strictEqual(replayError.reason, 'REPLAY')
+        assert.strictEqual(replayError.message, 'trace replay failed')
+        assert.strictEqual(
+          (replayError.cause as { message: string }).message,
+          'trace storage unavailable',
+        )
+        return true
+      }
+      await rejects(node.debug.traceTransaction(txid), isReplayError)
+      readingSnapshot = false
+      await rejects(
+        provider.request({ method: 'debug_traceTransaction', params: [txid] }),
+        isReplayError,
+      )
       readingSnapshot = false
       const response = await fetch(`${started.url}/tre`, {
         method: 'POST',
@@ -244,6 +267,34 @@ describe('namespaced development APIs', () => {
     }
     assert.isFalse((await node.debug.traceTransaction(txid)).failed)
   })
+
+  it.each(['structLogger', 'diagnostic'] as const)(
+    'preserves error classification during %s replay setup',
+    async (tracer) => {
+      await traceCode('00')
+      const txid = (await head()).transactions![0].txID
+      const core = nodeCore(node)
+      const failure = new Error('copy unavailable')
+      const copy = vi.spyOn(core.vm, 'shallowCopy').mockRejectedValueOnce(failure)
+      try {
+        await rejects(node.debug.traceTransaction(txid, { tracer } as never), (error: unknown) => {
+          assert.instanceOf(error, TraceError)
+          assert.strictEqual((error as TraceError).reason, 'REPLAY')
+          assert.strictEqual((error as TraceError).cause, failure)
+          return true
+        })
+        const classified = new TraceError('trace deliberately unavailable', 'UNAVAILABLE')
+        copy.mockRejectedValueOnce(classified)
+        await rejects(
+          node.debug.traceTransaction(txid, { tracer } as never),
+          (error: unknown) => error === classified,
+        )
+      } finally {
+        copy.mockRestore()
+      }
+      assert.isFalse((await node.debug.traceTransaction(txid)).failed)
+    },
+  )
 
   it.each(['f1', 'f2', 'f4', 'fa', 'd0'])(
     'traces reserved CALL energy for opcode %s without charging it',
@@ -657,6 +708,11 @@ describe('namespaced development APIs', () => {
       ['debug_traceTransaction', ['0x01'], () => node.debug.traceTransaction('0x01')],
       [
         'debug_storageRangeAt',
+        ['latest', -1, receiver, '0x', 1],
+        () => node.debug.storageRangeAt('latest', -1, receiver, '0x', 1),
+      ],
+      [
+        'debug_storageRangeAt',
         ['latest', 1, receiver, '0x', 1],
         () => node.debug.storageRangeAt('latest', 1, receiver, '0x', 1),
       ],
@@ -673,6 +729,12 @@ describe('namespaced development APIs', () => {
       await rejects(request(method, params))
       await rejects(rpc(method, params))
     }
+    await rejects(
+      requestWire(provider, {
+        method: 'debug_storageRangeAt',
+        params: { block: 'latest', txIndex: -1, address: receiver, keyStart: '0x', maxResult: 1 },
+      }),
+    )
     assert.deepEqual(await head(), before)
     assert.strictEqual(await balance(receiver), beforeBalance)
     await rejects(rpc('debug_traceTransaction', ['ab'.repeat(32)]), /hex must begin with 0x/)

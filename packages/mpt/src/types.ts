@@ -122,6 +122,8 @@ export type MPTOptsWithDefaults = MPTOpts & {
 export interface TrieShallowCopyOpts {
   keyPrefix?: Uint8Array
   cacheSize?: number
+  useNodePruning?: boolean
+  useRootPersistence?: boolean
 }
 
 export interface CheckpointDBOpts {

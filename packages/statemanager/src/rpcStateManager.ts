@@ -340,6 +340,10 @@ export class RPCStateManager implements StateManagerInterface {
    * State changes that follow can then be committed by calling
    * `commit` or `reverted` by calling rollback.
    */
+  get checkpointDepth(): number {
+    return this._tokenIdStack.length - 1
+  }
+
   async checkpoint(): Promise<void> {
     this._caches.checkpoint()
     this._tokenIdStack.push(new Set(this._tokenIdStack[this._tokenIdStack.length - 1]))

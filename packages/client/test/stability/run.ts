@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url'
 
 import { DIAGNOSTIC_SCHEMA_VERSION } from '../../src/development/diagnosticErrors.ts'
 import { assessP2 } from './assessment.ts'
+import { FailureLog, runWorkers } from './control.ts'
 import { fixture, json, operation, snapshot } from './model.ts'
 import type { Category } from './model.ts'
 
@@ -69,16 +70,16 @@ const child = fork(entry, [], {
 })
 child.stdout?.on('data', (text) => appendFileSync(resolve(output, 'server.log'), text))
 child.stderr?.on('data', (text) => appendFileSync(resolve(output, 'server.log'), text))
-let failure: string | undefined,
-  readyResolve: (value: any) => void = () => {},
+const failures = new FailureLog()
+let readyResolve: (value: any) => void = () => {},
   sequence = 0,
   requestID = 0
 let loadStarted: number | undefined
 process.once('SIGINT', () => {
-  failure = 'Interrupted by SIGINT'
+  failures.record('signal', 'Interrupted by SIGINT')
 })
 process.once('SIGTERM', () => {
-  failure = 'Interrupted by SIGTERM'
+  failures.record('signal', 'Interrupted by SIGTERM')
 })
 const ready = new Promise<any>((resolve) => {
   readyResolve = resolve
@@ -118,7 +119,7 @@ let completed = 0,
   elapsedMs = 0
 child.on('message', (message: any) => {
   if (message.kind === 'ready') readyResolve(message)
-  else if (message.kind === 'fatal') failure = String(message.error)
+  else if (message.kind === 'fatal') failures.record('server fatal', message.error)
   else if (message.kind === 'metrics') {
     const sample = {
       ...message,
@@ -127,9 +128,12 @@ child.on('message', (message: any) => {
     samples.push(sample)
     appendFileSync(resolve(output, 'metrics.jsonl'), JSON.stringify(sample) + '\n')
     if (maxRss !== null && message.rss > maxRss)
-      failure = `server RSS ${message.rss} exceeded limit ${maxRss}`
+      failures.record('server RSS', `server RSS ${message.rss} exceeded limit ${maxRss}`)
     if (maxRss !== null && sample.supervisor.rss > maxRss)
-      failure = `supervisor RSS ${sample.supervisor.rss} exceeded limit ${maxRss}`
+      failures.record(
+        'supervisor RSS',
+        `supervisor RSS ${sample.supervisor.rss} exceeded limit ${maxRss}`,
+      )
   } else if (message.id !== undefined) {
     const item = pending.get(message.id)
     if (item) {
@@ -141,10 +145,10 @@ child.on('message', (message: any) => {
   }
 })
 child.on('exit', (code) => {
-  if (code !== 0) failure = `server exited with code ${code}`
+  if (code !== 0) failures.record('server exit', `server exited with code ${code}`)
   for (const item of pending.values()) {
     clearTimeout(item.timer)
-    item.reject(new Error(failure ?? 'server exited'))
+    item.reject(new Error(failures.first ?? 'server exited'))
   }
   pending.clear()
 })
@@ -199,67 +203,65 @@ try {
   while (
     performance.now() - loadStart < duration * 1000 &&
     (maxBatches === undefined || checks < maxBatches) &&
-    !failure
+    failures.first === undefined
   ) {
     const operations = Array.from({ length: batchSize }, () =>
       operation(sequence++, lastHead, traceID),
     )
     const byID = new Map(operations.filter((o) => o.tx !== undefined).map((o) => [o.tx!.txID, o]))
     let next = 0
-    await Promise.all(
-      Array.from({ length: Math.min(clients, batchSize) }, async () => {
-        for (;;) {
-          const i = next++
-          if (i >= operations.length) return
-          if (requestsPerSecond !== null) {
-            // Recheck after waking: another worker may already have taken this slot.
-            while (!failure) {
-              const remainingMs = nextRequestAt - performance.now()
-              if (remainingMs <= 0) break
-              await delay(Math.ceil(remainingMs))
-            }
-            if (failure) throw new Error(failure)
-            nextRequestAt = performance.now() + 1000 / requestsPerSecond
+    await runWorkers(Math.min(clients, batchSize), failures, async () => {
+      for (;;) {
+        if (failures.first !== undefined) return
+        const i = next++
+        if (i >= operations.length) return
+        if (requestsPerSecond !== null) {
+          // Recheck after waking: another worker may already have taken this slot.
+          while (failures.first === undefined) {
+            const remainingMs = nextRequestAt - performance.now()
+            if (remainingMs <= 0) break
+            await delay(Math.ceil(remainingMs))
           }
-          const op = operations[i],
-            start = performance.now()
-          const rpc = op.method.startsWith('debug_')
-          try {
-            const response = await fetch(`${url}/${rpc ? 'tre' : op.method}`, {
-              method: 'POST',
-              headers: { 'content-type': 'application/json' },
-              body: JSON.stringify(
-                rpc
-                  ? { jsonrpc: '2.0', id: i + 1, method: op.method, params: op.params }
-                  : op.params,
-              ),
-              signal: AbortSignal.timeout(5000),
-            })
-            assert.equal(response.status, 200)
-            const body = await response.json()
-            if (rpc) {
-              assert.equal(body.error, undefined)
-              assert.equal(body.result.tracer, 'diagnostic')
-              assert.equal(body.result.schemaVersion, DIAGNOSTIC_SCHEMA_VERSION)
-              assert.equal(body.result.txid, traceID)
-              assert.equal(body.result.failed, false)
-              traces++
-            } else if (op.tx) assert.equal(body.result, true, JSON.stringify(body))
-            else assert.equal(body.result?.result, true, JSON.stringify(body))
-            counters[op.category]++
-            completed++
-          } catch (error) {
-            if (String(error).includes('Timeout')) timeouts++
-            throw error
-          } finally {
-            const ms = performance.now() - start
-            latencyMax = Math.max(latencyMax, ms)
-            if (ms > 5000) requestsOver5s++
-            latencies[Math.min(6000, Math.ceil(ms))]++
-          }
+          if (failures.first !== undefined) return
+          nextRequestAt = performance.now() + 1000 / requestsPerSecond
         }
-      }),
-    )
+        const op = operations[i],
+          start = performance.now()
+        const rpc = op.method.startsWith('debug_')
+        try {
+          const response = await fetch(`${url}/${rpc ? 'tre' : op.method}`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify(
+              rpc ? { jsonrpc: '2.0', id: i + 1, method: op.method, params: op.params } : op.params,
+            ),
+            signal: AbortSignal.any([AbortSignal.timeout(5000), failures.abort.signal]),
+          })
+          assert.equal(response.status, 200)
+          const body = await response.json()
+          if (rpc) {
+            assert.equal(body.error, undefined)
+            assert.equal(body.result.tracer, 'diagnostic')
+            assert.equal(body.result.schemaVersion, DIAGNOSTIC_SCHEMA_VERSION)
+            assert.equal(body.result.txid, traceID)
+            assert.equal(body.result.failed, false)
+            traces++
+          } else if (op.tx) assert.equal(body.result, true, JSON.stringify(body))
+          else assert.equal(body.result?.result, true, JSON.stringify(body))
+          counters[op.category]++
+          completed++
+        } catch (error) {
+          if (String(error).includes('Timeout')) timeouts++
+          throw error
+        } finally {
+          const ms = performance.now() - start
+          latencyMax = Math.max(latencyMax, ms)
+          if (ms > 5000) requestsOver5s++
+          latencies[Math.min(6000, Math.ceil(ms))]++
+        }
+      }
+    })
+    if (failures.first !== undefined) break
     const actual = await command('snapshot')
     assert.equal(actual.committed.length, byID.size)
     for (const txID of actual.committed) {
@@ -307,13 +309,13 @@ try {
   }
   elapsedMs = performance.now() - loadStart
 } catch (error) {
-  failure = error instanceof Error ? error.stack : String(error)
+  failures.record('run', error)
 } finally {
   if (loadStarted !== undefined) elapsedMs = performance.now() - loadStarted
   try {
     if (child.connected) await command('stop')
   } catch (error) {
-    failure ??= String(error)
+    failures.record('shutdown', error)
     child.kill('SIGTERM')
   }
   gcObserver.disconnect()
@@ -335,7 +337,7 @@ try {
     {
       duration: elapsedMs >= 14400000,
       stateChecks: checks > 0 && checks * batchSize === completed,
-      noUnexpectedErrors: failure === undefined,
+      noUnexpectedErrors: failures.first === undefined,
       noHangs: timeouts === 0 && requestsOver5s === 0,
     },
     drift,
@@ -354,10 +356,11 @@ try {
     schemaVersion: 2,
     startedAt,
     finishedAt: new Date().toISOString(),
-    status: failure ? 'failed' : 'completed',
+    status: failures.first !== undefined ? 'failed' : 'completed',
     p2,
     capacityChecks,
-    failure: failure ?? null,
+    failure: failures.first ?? null,
+    failureChain: failures.entries,
     configuration: {
       durationSeconds: duration,
       clients,
@@ -391,14 +394,20 @@ try {
     },
     environment: {
       files: Object.fromEntries(
-        ['run.ts', 'assessment.ts', 'server.ts', 'model.ts', 'Workload.sol', 'contracts.json'].map(
-          (name) => [
-            name,
-            createHash('sha256')
-              .update(readFileSync(new URL(name, import.meta.url)))
-              .digest('hex'),
-          ],
-        ),
+        [
+          'run.ts',
+          'assessment.ts',
+          'control.ts',
+          'server.ts',
+          'model.ts',
+          'Workload.sol',
+          'contracts.json',
+        ].map((name) => [
+          name,
+          createHash('sha256')
+            .update(readFileSync(new URL(name, import.meta.url)))
+            .digest('hex'),
+        ]),
       ),
       node: process.version,
       platform: platform(),
@@ -429,5 +438,5 @@ try {
       failure: report.failure,
     }) + '\n',
   )
-  if (failure) process.exitCode = 1
+  if (failures.first !== undefined) process.exitCode = 1
 }

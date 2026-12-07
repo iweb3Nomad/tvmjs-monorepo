@@ -35,6 +35,8 @@ interface ProtoRegistry {
       getNewContract():
         | {
             setVersion(value: number): void
+            setCodeHash(value: Uint8Array): void
+            setTrxHash(value: Uint8Array): void
           }
         | undefined
       setNewContract(value: unknown): void
@@ -192,13 +194,16 @@ function canonicalContractFields(tx: SignedTronTx, pb: TransactionPb): void {
   if (contract.type === 'CreateSmartContract') {
     const smart = value.new_contract as Record<string, unknown> | undefined
     const version = int32Number(smart?.version)
-    if (version === undefined) return
+    if (version === undefined && smart?.code_hash === undefined && smart?.trx_hash === undefined)
+      return
     const create = proto.CreateSmartContract.deserializeBinary(parameter.getValue_asU8())
     const newContract = create.getNewContract()
     if (newContract === undefined) {
       throw new TransactionEncodingError('CreateSmartContract is missing new_contract')
     }
-    newContract.setVersion(version)
+    if (version !== undefined) newContract.setVersion(version)
+    if (smart?.code_hash !== undefined) newContract.setCodeHash(rawBytes(smart.code_hash))
+    if (smart?.trx_hash !== undefined) newContract.setTrxHash(rawBytes(smart.trx_hash))
     create.setNewContract(newContract)
     parameter.setValue(create.serializeBinary())
   }

@@ -217,7 +217,7 @@ export interface ResourceReceipt {
   origin_energy_usage?: bigint
   energy_usage_total?: bigint
   net_fee?: bigint
-  net_usage?: number
+  net_usage?: number | bigint
   result?: string
 }
 

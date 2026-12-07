@@ -144,7 +144,7 @@ export function registerTreDialect(registry: Registry): void {
 
   registry.register('debug_storageRangeAt', (node, params) => {
     const [ref, txIndex, account, startKey, limit] = args(params, 5)
-    if (decodeBoundInt(txIndex) > 0)
+    if (decodeBoundInt(txIndex) !== 0)
       throw new InvalidParamsError('only the latest/current state is supported, txIndex must be 0')
     if (!isCurrentRef(node, ref))
       throw new InvalidParamsError('only the latest/current state is supported')

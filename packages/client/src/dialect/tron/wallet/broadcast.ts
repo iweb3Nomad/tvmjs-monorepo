@@ -48,6 +48,8 @@ import {
 } from './encode.ts'
 import { packTransaction } from './pack.ts'
 import { printTransaction } from './print.ts'
+import { mergedTransaction, protobufFields, varint } from './protobufWire.ts'
+import type { ProtobufValue } from './protobufWire.ts'
 import { buildInternalTransactions, buildTransactionInfo, contractRetOf } from './receipt.ts'
 import {
   HexDecodeError,
@@ -145,55 +147,6 @@ function lowerHexFields(value: unknown): unknown {
   return out
 }
 
-type ProtobufValue = bigint | Uint8Array
-
-function protobufFields(
-  bytes: Uint8Array,
-  visit?: (field: number, wire: number, value: ProtobufValue, raw: Uint8Array) => void,
-): Map<number, ProtobufValue[]> {
-  const fields = new Map<number, ProtobufValue[]>()
-  let at = 0
-  const varint = (): bigint => {
-    let value = 0n
-    let shift = 0n
-    for (;;) {
-      if (at >= bytes.length) throw new Error('truncated protobuf')
-      const byte = bytes[at++]
-      value |= BigInt(byte & 0x7f) << shift
-      if ((byte & 0x80) === 0) return value
-      shift += 7n
-      if (shift > 63n) throw new Error('invalid protobuf varint')
-    }
-  }
-  while (at < bytes.length) {
-    const start = at
-    const key = varint()
-    const field = Number(key >> 3n)
-    const wire = Number(key & 7n)
-    let value: ProtobufValue
-    if (wire === 0) value = varint()
-    else if (wire === 2) {
-      const length = Number(varint())
-      if (!Number.isSafeInteger(length) || at + length > bytes.length)
-        throw new Error('truncated protobuf')
-      value = bytes.slice(at, (at += length))
-    } else if (wire === 1) {
-      if (at + 8 > bytes.length) throw new Error('truncated protobuf')
-      value = bytes.slice(at, (at += 8))
-    } else if (wire === 5) {
-      if (at + 4 > bytes.length) throw new Error('truncated protobuf')
-      value = bytes.slice(at, (at += 4))
-    } else {
-      throw new Error('unsupported protobuf wire type')
-    }
-    const stated = fields.get(field)
-    if (stated === undefined) fields.set(field, [value])
-    else stated.push(value)
-    visit?.(field, wire, value, bytes.subarray(start, at))
-  }
-  return fields
-}
-
 /**
  * Generated JS string decoding can drop malformed UTF-8 or consume the next
  * field. Remove only SmartContract.name from the projection sent to that
@@ -243,13 +196,6 @@ function protobufInteger(value: bigint): number | bigint {
     : integer
 }
 
-function varint(value: bigint): Uint8Array {
-  const bytes: number[] = []
-  for (; value >= 128n; value >>= 7n) bytes.push(Number(value & 127n) | 128)
-  bytes.push(Number(value))
-  return Uint8Array.from(bytes)
-}
-
 const envelopeIntegers = [
   [3, 'ref_block_num', 'getRefBlockNum', 'setRefBlockNum'],
   [8, 'expiration', 'getExpiration', 'setExpiration'],
@@ -261,27 +207,19 @@ type RawProto = NonNullable<
   ReturnType<ReturnType<TransactionProto['deserializeBinary']>['getRawData']>
 >
 
-function exactEnvelope(raw: RawProto, packet: Uint8Array) {
+function exactEnvelope(raw: RawProto, bytes: Uint8Array) {
   const values: Record<string, bigint> = {}
   const wide = envelopeIntegers.filter(([, , get]) => !Number.isSafeInteger(raw[get]()))
-  if (wide.length === 0) return { values, bytes: raw.serializeBinary() }
-  const wireRaw = protobufFields(packet).get(1)?.at(-1)
-  if (!(wireRaw instanceof Uint8Array)) throw new Error('missing raw_data')
-  const fields = protobufFields(wireRaw)
-  const replacements = new Map<number, Uint8Array>()
+  if (wide.length === 0) return { values, bytes }
+  const fields = protobufFields(bytes)
   for (const [id, name, , set] of wide) {
     const value = fields.get(id)?.at(-1)
     if (typeof value !== 'bigint') throw new Error('missing int64')
     values[name] = BigInt.asIntN(64, value)
-    // Keep the field in its canonical position and keep TronWeb's projection safe to serialize.
+    // Only narrow the JSON projection. The signed bytes stay exact.
     raw[set](1)
-    replacements.set(id, concatBytes(varint(BigInt(id * 8)), varint(BigInt.asUintN(64, value))))
   }
-  const parts: Uint8Array[] = []
-  protobufFields(raw.serializeBinary(), (id, _, __, bytes) =>
-    parts.push(replacements.get(id) ?? bytes),
-  )
-  return { values, bytes: concatBytes(...parts) }
+  return { values, bytes }
 }
 
 function stateInteger(
@@ -420,13 +358,13 @@ function protobufTransactionJSON(hex: string): Record<string, unknown> {
   const proto = (globalThis as unknown as { TronWebProto?: { Transaction?: TransactionProto } })
     .TronWebProto?.Transaction
   if (proto === undefined) return {}
-  const packet = hexToBytes(`0x${hex}`)
-  const decoded = proto.deserializeBinary(packet)
+  const merged = mergedTransaction(hexToBytes(`0x${hex}`))
+  const decoded = proto.deserializeBinary(merged.packet)
   const rawPb = decoded.getRawData()
   const signatures = decoded.getSignatureList_asU8().map((entry) => bytesToHex(entry).slice(2))
   const signatureFields = signatures.length > 0 ? { signature: signatures } : {}
   if (rawPb === undefined) return signatureFields
-  const envelope = exactEnvelope(rawPb, packet)
+  const envelope = exactEnvelope(rawPb, merged.raw!)
   const raw: Record<string, unknown> = {}
   const bytesField = (value: Uint8Array): string => bytesToHex(value).slice(2)
   const refBlockBytes = rawPb.getRefBlockBytes_asU8()
@@ -475,11 +413,11 @@ function decodeHexTransaction(
   if (proto === undefined) {
     throw new Error('transaction protobuf definitions are unavailable')
   }
-  const packet = hexToBytes(`0x${hex}`)
-  const decoded = proto.deserializeBinary(packet)
+  const merged = mergedTransaction(hexToBytes(`0x${hex}`))
+  const decoded = proto.deserializeBinary(merged.packet)
   const rawPb = decoded.getRawData()
   if (rawPb === undefined) return { txID: EMPTY_TX_ID, validationError: 'No contract!' }
-  const { bytes: rawBytes, values: exactValues } = exactEnvelope(rawPb, packet)
+  const { bytes: rawBytes, values: exactValues } = exactEnvelope(rawPb, merged.raw!)
   const txID = utils.ethersUtils.sha256(rawBytes).slice(2)
   const rawDataHex = bytesToHex(rawBytes).slice(2)
   const contracts = rawPb.getContractList()

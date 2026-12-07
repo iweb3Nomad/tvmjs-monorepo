@@ -268,13 +268,13 @@ export async function runTx(vm: VM, opts: RunTxOpts): Promise<RunTxResult> {
     vm.tvm.journal.startReportingPreimages!()
   }
 
+  const checkpointDepth = vm.tvm.journal.checkpointDepth
   await vm.tvm.journal.checkpoint()
   if (vm.DEBUG) {
     debug('-'.repeat(100))
     debug(`tx checkpoint`)
   }
 
-  let rollback = true
   let profiling = false
   try {
     // Typed transaction specific setup tasks
@@ -325,15 +325,13 @@ export async function runTx(vm: VM, opts: RunTxOpts): Promise<RunTxResult> {
       console.time(entireTxLabel)
     }
     const result = await _runTx(vm, opts, rootTransactionId, profiling)
-    // A failing backend commit may already have consumed the checkpoint.
-    rollback = false
     await vm.tvm.journal.commit()
     if (vm.DEBUG) {
       debug(`tx checkpoint committed`)
     }
     return result
   } catch (error) {
-    if (rollback) await vm.tvm.journal.revert()
+    if (vm.tvm.journal.checkpointDepth > checkpointDepth) await vm.tvm.journal.revert()
     throw error
   } finally {
     await vm.tvm.journal.cleanup()

@@ -321,7 +321,7 @@ describe('provider method contracts', () => {
       method: 'wallet/gettransactionreceiptbyid',
       params: { value: transaction.txID },
     })
-    expectTypeOf(receipt.Receipt?.net_usage).toEqualTypeOf<number | undefined>()
+    expectTypeOf(receipt.Receipt?.net_usage).toEqualTypeOf<number | bigint | undefined>()
     assert.isNumber(receipt.Receipt?.net_usage)
     const info = await provider.request({
       method: 'wallet/gettransactioninfobyid',

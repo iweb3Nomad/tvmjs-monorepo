@@ -330,6 +330,8 @@ export class BlockBuilder {
     this.blockStatus = { status: BuildStatus.Building }
     let checkpointOpen = false
     let committing = false
+    const checkpointDepth = journal.checkpointDepth
+    const callerDepth = checkpointDepth - (this.checkpointed ? 1 : 0)
     try {
       await journal.checkpoint()
       checkpointOpen = true
@@ -359,11 +361,15 @@ export class BlockBuilder {
         this.blockStatus = { status: BuildStatus.Unpublished }
       } else {
         blockLevelAccessList?.revert(false)
-        // A rejected persistence operation may already have consumed a checkpoint.
         this.blockStatus = { status: BuildStatus.Failed }
         if (!committing) {
           if (checkpointOpen) await journal.revert()
           this.blockStatus = { status: BuildStatus.Pending }
+        } else {
+          // Only discard layers owned by this builder. A failed final commit
+          // can leave either its finalization or its transaction layer open.
+          while (journal.checkpointDepth > callerDepth) await journal.revert()
+          this.checkpointed = false
         }
       }
       throw error
