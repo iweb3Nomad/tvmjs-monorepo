@@ -7,7 +7,7 @@ import {
   randomBytes,
   utf8ToBytes,
 } from '@tvmjs/util'
-import { assert, describe, expect, it } from 'vitest'
+import { assert, describe, expect, it, vi } from 'vitest'
 
 import { MerklePatriciaTrie, createMPT, isRawMPTNode } from '../../src/index.ts'
 
@@ -15,6 +15,62 @@ import type { PrefixedHexString } from '@tvmjs/util'
 import type { BranchMPTNode } from '../../src/index.ts'
 
 describe('Pruned trie tests', () => {
+  describe.each([0, 100])('pruning failure recovery with DB cache %s', (cacheSize) => {
+    for (const operation of ['update', 'delete', 'sole-leaf delete'] as const) {
+      it.each(['root persistence', 'pruning'] as const)(
+        `keeps the published root readable after ${operation} fails during %s`,
+        async (failurePhase) => {
+          const db = new MapDB<string, string | Uint8Array>()
+          const options = { db, cacheSize, useRootPersistence: true, useNodePruning: true }
+          const trie = await createMPT(options)
+          const key = Uint8Array.of(0x10)
+          const otherKey = Uint8Array.of(0x20)
+          const oldValue = new Uint8Array(32).fill(1)
+          const newValue = new Uint8Array(32).fill(2)
+          await trie.put(key, oldValue)
+          if (operation !== 'sole-leaf delete') await trie.put(otherKey, oldValue)
+          const oldRoot = trie.root().slice()
+          const failure = new Error(`${failurePhase} failed`)
+          const batch = db.batch.bind(db)
+          const batchSpy = vi.spyOn(db, 'batch').mockImplementation(async (ops) => {
+            if (failurePhase === 'pruning' && ops.some((op) => op.type === 'del')) throw failure
+            return batch(ops)
+          })
+          const putSpy =
+            failurePhase === 'root persistence'
+              ? vi.spyOn(db, 'put').mockRejectedValueOnce(failure)
+              : undefined
+
+          try {
+            const write = operation === 'update' ? trie.put(key, newValue) : trie.del(key)
+            await expect(write).rejects.toBe(failure)
+            const deletes = batchSpy.mock.calls.some(([ops]) => ops.some((op) => op.type === 'del'))
+            assert.strictEqual(deletes, failurePhase === 'pruning')
+          } finally {
+            putSpy?.mockRestore()
+            batchSpy.mockRestore()
+          }
+
+          const reopened = await createMPT(options)
+          assert.deepEqual(
+            reopened.root(),
+            failurePhase === 'root persistence' ? oldRoot : trie.root(),
+          )
+          const expected =
+            failurePhase === 'root persistence'
+              ? oldValue
+              : operation === 'update'
+                ? newValue
+                : null
+          assert.deepEqual(await reopened.get(key, true), expected)
+          if (operation !== 'sole-leaf delete') {
+            assert.deepEqual(await reopened.get(otherKey, true), oldValue)
+          }
+        },
+      )
+    }
+  })
+
   it('distinguishes an empty trie from a missing referenced node on deletion', async () => {
     const trie = new MerklePatriciaTrie()
     const key = Uint8Array.of(1)

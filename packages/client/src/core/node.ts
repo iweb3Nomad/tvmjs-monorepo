@@ -830,7 +830,7 @@ export class NodeCore {
     return this.blocks.head()
   }
 
-  /** Observe committed blocks; the returned function removes the listener. */
+  /** Observe committed blocks outside the write lock; async results are not awaited. */
   onBlock(listener: (block: BlockRecord) => void): () => void {
     this.blockListeners.add(listener)
     return () => {
@@ -1111,11 +1111,17 @@ export class NodeCore {
       if (block.number > parent.number) {
         this.log.committed(block)
         for (const listener of this.blockListeners) {
-          try {
-            listener(block)
-          } catch {
-            // Observer failures leave the committed block and its result intact.
-          }
+          this.lockHolder.exit(() => {
+            try {
+              const result: unknown = listener(block)
+              // Observers are fire-and-forget. Attach a rejection handler so an
+              // async observer cannot become an unhandled rejection, while its
+              // asynchronous writes start outside the mining lock context.
+              if (result !== undefined) void Promise.resolve(result).catch(() => {})
+            } catch {
+              // Observer failures leave the committed block and its result intact.
+            }
+          })
         }
       }
       return block

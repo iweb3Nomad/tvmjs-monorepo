@@ -85,8 +85,6 @@ export class AccountCache extends Cache {
   ): void {
     // Using deprecated bytesToUnprefixedHex for performance: used as Map keys for cache lookups.
     const addressHex = bytesToUnprefixedHex(address.bytes)
-    this._saveCachePreState(addressHex)
-    this._setDirty(addressHex, true)
     const elem = {
       accountRLP:
         account !== undefined
@@ -95,6 +93,8 @@ export class AccountCache extends Cache {
             : account.serialize()
           : undefined,
     }
+    this._saveCachePreState(addressHex)
+    this._setDirty(addressHex, true)
 
     if (this.DEBUG) {
       this._debug(`Put account ${addressHex}`)

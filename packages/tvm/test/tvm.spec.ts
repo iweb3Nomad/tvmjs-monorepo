@@ -1,4 +1,4 @@
-import { assert, describe, expect, it } from 'vitest'
+import { assert, describe, expect, it, vi } from 'vitest'
 
 import { Common, TronMainnet } from '@tvmjs/common'
 import {
@@ -17,6 +17,66 @@ import { Message, TVMError, createTVM, paramsTVM } from '../src/index.ts'
 // has been side introduced along another PR. We should add basic initialization
 // tests for options and the like.
 describe('initialization', () => {
+  it.each([
+    ['sender', false],
+    ['recipient', false],
+    ['sender', true],
+    ['recipient', true],
+  ] as const)(
+    'rolls back CALL balances and nonce on a host %s write failure (token=%s)',
+    async (side, token) => {
+      const tvm = await createTVM()
+      const caller = new Address(hexToBytes('0x0000000000000000000000000000000000000108'))
+      const recipient = new Address(hexToBytes('0x0000000000000000000000000000000000000109'))
+      const sender = new Account(0n, 100n)
+      sender.asset = { '1000001': 100n }
+      await tvm.stateManager.putAccount(caller, sender)
+      await tvm.stateManager.putAccount(recipient, new Account())
+      const failure = new Error('host account write failed')
+      const put = tvm.stateManager.putAccount.bind(tvm.stateManager)
+      const target = side === 'sender' ? caller : recipient
+      const expected = side === 'sender' ? 99n : 1n
+      let injected = false
+      const spy = vi
+        .spyOn(tvm.stateManager, 'putAccount')
+        .mockImplementation(async (address, account) => {
+          await put(address, account)
+          if (
+            !injected &&
+            address.equals(target) &&
+            (token ? account?.getTokenBalance(1000001n) : account?.balance) === expected
+          ) {
+            injected = true
+            throw failure
+          }
+        })
+      try {
+        await expect(
+          tvm.runCall({
+            caller,
+            to: recipient,
+            value: token ? 0n : 1n,
+            tokenId: token ? 1000001n : 0n,
+            tokenValue: token ? 1n : 0n,
+            gasLimit: 100000n,
+          }),
+        ).rejects.toBe(failure)
+      } finally {
+        spy.mockRestore()
+      }
+      assert.isTrue(injected)
+      const restored = (await tvm.stateManager.getAccount(caller))!
+      assert.strictEqual(restored.balance, 100n)
+      assert.strictEqual(restored.nonce, 0n)
+      assert.strictEqual(restored.getTokenBalance(1000001n), 100n)
+      assert.strictEqual((await tvm.stateManager.getAccount(recipient))?.balance, 0n)
+      assert.strictEqual(
+        (await tvm.stateManager.getAccount(recipient))?.getTokenBalance(1000001n),
+        0n,
+      )
+    },
+  )
+
   it.each([
     [2n, 0n, TVMError.errorMessages.INSUFFICIENT_BALANCE],
     [1n, 1n, TVMError.errorMessages.INSUFFICIENT_TOKEN_BALANCE],

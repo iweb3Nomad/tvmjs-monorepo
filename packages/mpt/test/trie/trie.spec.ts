@@ -17,7 +17,7 @@ import {
   unprefixedHexToBytes,
   utf8ToBytes,
 } from '@tvmjs/util'
-import { assert, describe, it } from 'vitest'
+import { assert, describe, expect, it } from 'vitest'
 
 import { ROOT_DB_KEY as BASE_DB_KEY, MerklePatriciaTrie, createMPT } from '../../src/index.ts'
 
@@ -51,6 +51,32 @@ for (const { constructor, defaults, title } of [
   }
 
   describe(`${title} (Persistence)`, () => {
+    it.each([ValueEncoding.String, ValueEncoding.Bytes])(
+      'preserves the recovery marker when an explicit root is invalid (%s)',
+      async (valueEncoding) => {
+        const db = new MapDB<string, string | Uint8Array>()
+        const options = {
+          ...defaults,
+          db,
+          valueEncoding,
+          useRootPersistence: true,
+          keyPrefix: Uint8Array.of(0xab),
+        }
+        const trie = await createMPT(options)
+        const key = utf8ToBytes('valid key')
+        const value = utf8ToBytes('valid value')
+        await trie.put(key, value)
+        const root = trie.root().slice()
+
+        for (const length of [0, 31, 33]) {
+          await expect(createMPT({ ...options, root: new Uint8Array(length) })).rejects.toThrow()
+          const reopened = await createMPT(options)
+          assert.deepEqual(reopened.root(), root)
+          assert.deepEqual(await reopened.get(key, true), value)
+        }
+      },
+    )
+
     it('creates an instance via createMPT and defaults to `false` with a database', async () => {
       assert.isFalse(
         (await createMPT({ ...defaults, db: new MapDB() }))['_opts'].useRootPersistence,

@@ -225,15 +225,20 @@ export class MerkleStateManager implements StateManagerInterface {
         }`,
       )
     }
-    if (account !== undefined) {
-      for (const [key, value] of Object.entries(account.asset)) {
-        const tokenId = tokenIdFromKey(key)
-        if (!this._tokenIds.has(tokenId)) {
-          const total = this._tokenIdsCache.get(tokenId) ?? BIGINT_0
-          this._setTokenIdsCache(tokenId, value + total)
-        }
-      }
-    }
+    const storageTrieKey = bytesToUnprefixedHex(this.keccakFunction(address.bytes))
+    const cachedStorageTrie = this._storageTries[storageTrieKey]
+    // Storage writes advance the cached trie before saving the account. When
+    // only slot values survive a revert or LRU eviction, compare the saved
+    // account instead. Avoid an account lookup on the normal storage-write path.
+    const previousStorageRoot =
+      cachedStorageTrie?.root() ??
+      (account !== undefined && this._caches?.storage?.dump(address)?.size
+        ? (await this.getAccount(address))?.storageRoot
+        : undefined)
+    const storageRootChanged =
+      account === undefined ||
+      (previousStorageRoot !== undefined && !equalsBytes(previousStorageRoot, account.storageRoot))
+
     if (this._caches?.account === undefined) {
       if (!this._tokenIdsIsComplete) {
         await this._ensureTokenRegistryComplete()
@@ -249,6 +254,27 @@ export class MerkleStateManager implements StateManagerInterface {
         this._caches.account?.put(address, account)
       } else {
         this._caches.account?.del(address)
+      }
+    }
+
+    // Invalidate only after the account save succeeds, preserving pending slots
+    // on failure and their checkpoint history on a subsequent revert.
+    if (storageRootChanged) {
+      delete this._storageTries[storageTrieKey]
+      this._caches?.storage?.clearStorage(address)
+    }
+    if (account === undefined) this._caches?.code?.del(address)
+
+    // Only publish token registrations after the account write itself has
+    // succeeded. A failed serialization/trie/cache write must not leave a
+    // token visible in the pending registry.
+    if (account !== undefined) {
+      for (const [key, value] of Object.entries(account.asset)) {
+        const tokenId = tokenIdFromKey(key)
+        if (!this._tokenIds.has(tokenId)) {
+          const total = this._tokenIdsCache.get(tokenId) ?? BIGINT_0
+          this._setTokenIdsCache(tokenId, value + total)
+        }
       }
     }
   }
@@ -273,17 +299,7 @@ export class MerkleStateManager implements StateManagerInterface {
       this._debug(`Delete account ${address}`)
     }
 
-    this._caches?.deleteAccount(address)
-    // Storage tries are indexed by the hashed address, as in _getStorageTrie().
-    const storageTrieKey = bytesToUnprefixedHex(this.keccakFunction(address.bytes))
-    delete this._storageTries[storageTrieKey]
-
-    if (this._caches?.account === undefined) {
-      if (!this._tokenIdsIsComplete) {
-        await this._ensureTokenRegistryComplete()
-      }
-      await this._trie.del(address.bytes)
-    }
+    await this.putAccount(address, undefined)
   }
 
   /**
@@ -333,9 +349,15 @@ export class MerkleStateManager implements StateManagerInterface {
     const key = this._prefixCodeHashes
       ? concatBytes(CODEHASH_PREFIX, account.codeHash)
       : account.codeHash
-    const code = (await this._trie.database().get(key)) ?? new Uint8Array(0)
+    const code = await this._trie.database().get(key)
+    if (code === undefined) {
+      // A missing code blob is a corrupt/incomplete database entry, not an
+      // empty contract. Do not cache the read as a dirty write: flushing it
+      // would otherwise replace the account's non-empty codeHash.
+      return new Uint8Array(0)
+    }
 
-    this._caches?.code?.put(address, code)
+    this._caches?.code?.put(address, code, false)
     return code
   }
 

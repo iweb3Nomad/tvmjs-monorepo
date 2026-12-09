@@ -414,6 +414,7 @@ export class TVM implements TVMInterface {
         await this._reduceSenderBalance(account, message)
         await this._reduceSenderTokenBalance(account, message)
       } catch (e) {
+        if (!(e instanceof TVMError)) throw e
         errorMessage = e
       }
     }
@@ -457,7 +458,8 @@ export class TVM implements TVMInterface {
       try {
         await this._addToBalance(toAccount, message)
         await this._addToTokenBalance(toAccount, message)
-      } catch (e: any) {
+      } catch (e) {
+        if (!(e instanceof TVMError)) throw e
         errorMessage = e
       }
     }

@@ -1,3 +1,4 @@
+import { Buffer } from 'buffer'
 import { RLP } from '@tvmjs/rlp'
 import { assert, describe, it } from 'vitest'
 
@@ -92,6 +93,15 @@ describe('Account', () => {
       new Uint8Array(20),
     )
     assert.throws(() => createDefaultTronPermissions(new Uint8Array(21)), /length of 20/)
+  })
+  it('copies Buffer permission addresses without retaining shared views', () => {
+    const address = Buffer.alloc(20, 1)
+    const [owner, active] = createDefaultTronPermissions(address)
+    address.fill(2)
+    assert.deepEqual(owner.keys[0].address, new Uint8Array(20).fill(1))
+    owner.keys[0].address.fill(3)
+    assert.deepEqual(active.keys[0].address, new Uint8Array(20).fill(1))
+    assert.deepEqual(address, Buffer.alloc(20, 2))
   })
   it('empty constructor', () => {
     const account = new Account()

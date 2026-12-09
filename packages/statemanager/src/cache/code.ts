@@ -82,12 +82,13 @@ export class CodeCache extends Cache {
    *
    * @param address - Address of account code is being modified for.
    * @param code - Bytecode or undefined if code doesn't exist.
+   * @param dirty - Whether this is a pending write rather than a database read.
    */
-  put(address: Address, code: Uint8Array | undefined): void {
+  put(address: Address, code: Uint8Array | undefined, dirty = true): void {
     // Using deprecated bytesToUnprefixedHex for performance: used as Map keys for cache lookups.
     const addressHex = bytesToUnprefixedHex(address.bytes)
     this._saveCachePreState(addressHex)
-    this._setDirty(addressHex, true)
+    if (dirty) this._setDirty(addressHex, true)
     const elem = {
       code,
     }

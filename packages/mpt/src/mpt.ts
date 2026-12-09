@@ -315,7 +315,6 @@ export class MerklePatriciaTrie {
         const pruneOps = this._opts.useNodePruning ? this._createPruneDeleteOps(stack) : []
         await this._updateNode(appliedKey, value, remaining, stack, pruneOps)
       }
-      await this.persistRoot()
     } finally {
       this._lock.release()
     }
@@ -348,8 +347,9 @@ export class MerklePatriciaTrie {
         // is set. Filtering them in a second pass would see shared marks already
         // expired by the first pass and delete nodes that are still referenced.
         await this._deleteNode(appliedKey, stack, ops)
+      } else {
+        await this.persistRoot()
       }
-      await this.persistRoot()
     } finally {
       this._lock.release()
     }
@@ -851,6 +851,10 @@ export class MerklePatriciaTrie {
 
     if (parentNode === undefined && lastNode instanceof LeafMPTNode) {
       this.root(this.EMPTY_TRIE_ROOT)
+      // Publish the new root before deleting the sole leaf. If pruning fails,
+      // the persisted root still points at a valid empty trie. Propagate the
+      // prune error without rolling back the published root.
+      await this.persistRoot()
       if (this._opts.useNodePruning && pruneOps.length > 0) {
         await this._executeSafePruneOps(pruneOps)
       }
@@ -976,10 +980,12 @@ export class MerklePatriciaTrie {
       const rawHash = this._opts.keyPrefix ? op.key.slice(this._opts.keyPrefix.length) : op.key
       this._registerNodeRef(rawHash)
     }
+    // Publish before destructive pruning. If pruning rejects, the write is
+    // already published; propagate the error with the new root intact.
+    await this.persistRoot()
     if (this._opts.useNodePruning && delOps.length > 0) {
       await this._executeSafePruneOps(delOps)
     }
-    await this.persistRoot()
   }
 
   /**

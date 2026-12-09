@@ -1378,6 +1378,45 @@ describe('instant and interval transaction mining', () => {
     assert.strictEqual(failing.mock.calls.length, 1)
   })
 
+  it('queues observer writes until the mining lock is released', async () => {
+    const core = nodeCore(node)
+    const events: string[] = []
+    let observerWrite: Promise<void> | undefined
+    const remove = core.onBlock(() => {
+      observerWrite = core.withWriteLock(async () => {
+        events.push('observer write')
+      })
+    })
+
+    await core.withWriteLock(async () => {
+      await node.tre.mine()
+      events.push('mining complete')
+      assert.isDefined(observerWrite)
+      assert.deepEqual(events, ['mining complete'])
+    })
+    await observerWrite
+    remove()
+    assert.deepEqual(events, ['mining complete', 'observer write'])
+  })
+
+  it('handles rejected asynchronous observers without interrupting later observers', async () => {
+    const core = nodeCore(node)
+    const removeFailing = core.onBlock(async () => {
+      await Promise.resolve()
+      throw new Error('async output unavailable')
+    })
+    const seen: bigint[] = []
+    const remove = core.onBlock((block) => {
+      seen.push(block.number)
+    })
+    const block = await node.tre.mine()
+    await delay(0)
+    assert.deepEqual(seen, [block.number])
+    assert.strictEqual(core.head().number, block.number)
+    remove()
+    removeFailing()
+  })
+
   it('emits block notifications for mined transactions, not candidates expired by that block', async () => {
     await setInterval(60)
     await send(await transfer(200))

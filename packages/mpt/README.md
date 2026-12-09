@@ -205,6 +205,8 @@ By default, the deletion of trie nodes from the underlying database does not occ
 
 ### Root Persistence
 
+When root persistence and node pruning are both enabled, writes publish the new root before deleting obsolete nodes, including deletion of the final leaf. If publishing the root fails, pruning does not run and the previous persisted root remains readable. If pruning fails after publication, the operation rejects but the new root is already persisted and remains readable; obsolete nodes may remain in the database. A rejected write therefore does not imply that the persisted root is unchanged. Checkpointed writes remain staged until commit.
+
 You can enable persistence by setting the `useRootPersistence` option to `true` when constructing a trie through the `createMPT` function. As such, this value is preserved when creating copies of the trie and is incapable of being modified once a trie is instantiated.
 
 ```ts

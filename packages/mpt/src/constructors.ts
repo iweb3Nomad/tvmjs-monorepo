@@ -35,20 +35,16 @@ export async function createMPT(opts?: MPTOpts) {
         valueEncoding: encoding,
       })
       root = typeof storedRoot === 'string' ? unprefixedHexToBytes(storedRoot) : storedRoot
-    } else {
-      // Using deprecated bytesToUnprefixedHex for performance: used as database keys/values (string encoding).
-      await opts.db.put(
-        bytesToUnprefixedHex(key),
-        encoding === ValueEncoding.Bytes ? root : bytesToUnprefixedHex(root),
-        {
-          keyEncoding: KeyEncoding.String,
-          valueEncoding: encoding,
-        },
-      )
     }
   }
 
-  return new MerklePatriciaTrie({ ...opts, root })
+  // Construct first so root() validates the supplied length before any
+  // persistence marker is changed. An invalid root must not poison recovery.
+  const trie = new MerklePatriciaTrie({ ...opts, root })
+  if (opts?.db !== undefined && opts.useRootPersistence === true && opts.root !== undefined) {
+    await trie.persistRoot()
+  }
+  return trie
 }
 
 /**

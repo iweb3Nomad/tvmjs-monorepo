@@ -85,6 +85,73 @@ describe.each([undefined, CacheType.ORDERED_MAP, CacheType.LRU])(
         },
       )
 
+      it('invalidates cached slots and pending slot writes when putAccount replaces the storage root', async () => {
+        const { state, trie } = await setup()
+        await state.putStorage(address, oldSlot, Uint8Array.of(42))
+        assert.strictEqual(bytesToBigInt(await state.getStorage(address, oldSlot)), 42n)
+
+        await state.putAccount(address, new Account(0n, 11n))
+
+        assert.strictEqual(bytesToBigInt(await state.getStorage(address, oldSlot)), 0n)
+        assert.deepEqual(await state.getStateRoot(), await freshRoot())
+        state.clearCaches()
+        const reader = new MerkleStateManager({ trie, prefixStorageTrieKeys })
+        assert.strictEqual(bytesToBigInt(await reader.getStorage(address, oldSlot)), 0n)
+      })
+
+      it('retains slot values if saving a replacement account fails', async () => {
+        const { state } = await setup()
+        const error = new Error('account replacement failed')
+        const replacement = new Account(0n, 11n)
+        vi.spyOn(replacement, 'serialize').mockImplementationOnce(() => {
+          throw error
+        })
+
+        await expect(state.putAccount(address, replacement)).rejects.toBe(error)
+        assert.strictEqual(bytesToBigInt(await state.getStorage(address, oldSlot)), 5n)
+
+        await state.putAccount(address, new Account(0n, 11n))
+        assert.strictEqual(bytesToBigInt(await state.getStorage(address, oldSlot)), 0n)
+      })
+
+      it('clears pending storage and code when deleting via putAccount', async () => {
+        const { state, trie } = await setup(false)
+        await state.putAccount(address, undefined)
+        await state.flush()
+
+        assert.isUndefined(await state.getAccount(address))
+        const reader = new MerkleStateManager({ trie, prefixStorageTrieKeys })
+        assert.isUndefined(await reader.getAccount(address))
+        assert.strictEqual(bytesToBigInt(await reader.getStorage(otherAddress, oldSlot)), 6n)
+      })
+
+      it.each([false, true])(
+        'handles root replacement after cached tries are lost on nested revert (commit: %s)',
+        async (commit) => {
+          const { state, trie } = await setup()
+          const root = await state.getStateRoot()
+          await state.checkpoint()
+          await state.putStorage(address, oldSlot, Uint8Array.of(42))
+          await state.checkpoint()
+          await state.revert()
+          assert.strictEqual(bytesToBigInt(await state.getStorage(address, oldSlot)), 42n)
+
+          await state.putAccount(address, new Account(0n, 11n))
+          assert.strictEqual(bytesToBigInt(await state.getStorage(address, oldSlot)), 0n)
+          if (commit) await state.commit()
+          else await state.revert()
+
+          assert.deepEqual(await state.getStateRoot(), commit ? await freshRoot() : root)
+          const reader = new MerkleStateManager({ trie, prefixStorageTrieKeys })
+          for (const view of [state, reader]) {
+            assert.strictEqual(
+              bytesToBigInt(await view.getStorage(address, oldSlot)),
+              commit ? 0n : 5n,
+            )
+          }
+        },
+      )
+
       it.each([false, true])(
         'does not read storage from a deleted account after recreation (persisted: %s)',
         async (persist) => {

@@ -106,11 +106,11 @@ export class BlockHeader {
 
     const defaults = {
       parentHash: new Uint8Array(32),
-      uncleHash: KECCAK256_RLP_ARRAY,
+      uncleHash: KECCAK256_RLP_ARRAY.slice(),
       coinbase: createZeroAddress(),
       stateRoot: new Uint8Array(32),
-      transactionsTrie: KECCAK256_RLP,
-      receiptTrie: KECCAK256_RLP,
+      transactionsTrie: KECCAK256_RLP.slice(),
+      receiptTrie: KECCAK256_RLP.slice(),
       logsBloom: new Uint8Array(256),
       difficulty: BIGINT_0,
       number: BIGINT_0,
@@ -153,10 +153,10 @@ export class BlockHeader {
     // Capability defaults for the TRON execution container.
     const hardforkDefaults = {
       baseFeePerGas: this.common.isActivatedEIP(1559) ? BIGINT_7 : undefined,
-      withdrawalsRoot: this.common.isActivatedEIP(4895) ? KECCAK256_RLP : undefined,
+      withdrawalsRoot: this.common.isActivatedEIP(4895) ? KECCAK256_RLP.slice() : undefined,
       // Note: as of devnet-4 we stub the null SHA256 hash, but for devnet5 this will actually
       // be the correct hash for empty requests.
-      requestsHash: this.common.isActivatedEIP(7685) ? SHA256_NULL : undefined,
+      requestsHash: this.common.isActivatedEIP(7685) ? SHA256_NULL.slice() : undefined,
       blockAccessListHash: this.common.isActivatedEIP(7928) ? new Uint8Array(32) : undefined,
       slotNumber: this.common.isActivatedEIP(7843) ? BIGINT_0 : undefined,
     }

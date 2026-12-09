@@ -84,7 +84,7 @@ export function createDefaultTronPermissions(address: Uint8Array): Permission[] 
       type === PermissionType.Owner
         ? new Uint8Array()
         : toBytes(`0x${DEFAULT_TRON_ACTIVE_OPERATIONS}`),
-    keys: [{ address: address.slice(), weight: 1 }],
+    keys: [{ address: Uint8Array.from(address), weight: 1 }],
   }))
 }
 
