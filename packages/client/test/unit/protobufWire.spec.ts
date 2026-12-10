@@ -1,7 +1,11 @@
 import { concatBytes, hexToBytes } from '@tvmjs/util'
 import { assert, describe, it } from 'vitest'
 
-import { mergedTransaction } from '../../src/dialect/tron/wallet/protobufWire.ts'
+import {
+  joinBytes,
+  mergeSingularSubmessages,
+  mergedTransaction,
+} from '../../src/dialect/tron/wallet/protobufWire.ts'
 import { field } from '../contractPacket.ts'
 
 const hex = (value: string) => hexToBytes(`0x${value}`)
@@ -67,5 +71,30 @@ describe('protobuf raw_data merge', () => {
     assert.deepEqual(single.raw, expectedRaw)
     assert.deepEqual(fragmented.raw, expectedRaw)
     assert.deepEqual(single.packet, fragmented.packet)
+  })
+
+  it('handles >130,000 small fields without call-stack overflow', () => {
+    // 135,000 two-byte unknown varint fields (field 40 = 0xc0 0x02? use 2-byte field 15 wire 0 value 1: 0x78 0x01)
+    const count = 135_000
+    const body = new Uint8Array(count * 2)
+    for (let i = 0; i < count; i++) {
+      body[i * 2] = 0x78 // field 15, wire 0 (unknown in raw_data)
+      body[i * 2 + 1] = 0x01
+    }
+    const packet = field(1, body)
+    const merged = mergedTransaction(packet)
+    assert.strictEqual(merged.raw?.length, count * 2)
+    assert.strictEqual(joinBytes([body]).length, count * 2)
+  })
+
+  it('merges repeated occurrences of singular submessages', () => {
+    const first = field(2, field(1, hex('aa')))
+    const second = field(2, field(2, hex('bb')))
+    const untouched = field(4, hex('cc'))
+    const merged = mergeSingularSubmessages(concatBytes(first, untouched, second), new Set([2, 3]))
+    assert.deepEqual(
+      merged,
+      concatBytes(untouched, field(2, concatBytes(field(1, hex('aa')), field(2, hex('bb'))))),
+    )
   })
 })

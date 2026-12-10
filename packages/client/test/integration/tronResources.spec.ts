@@ -327,4 +327,129 @@ describe('Proposal 97 resource execution', () => {
       }
     },
   )
+
+  it('uses whole-TRX Stake 1.0 weights and two-step staked recovery even with P97 disabled', async () => {
+    const f = await fixture(false, {
+      unfreezeDelayDays: 0,
+      totalNetLimit: 1_000,
+      totalEnergyLimit: 1_000,
+    })
+    await f.core.transact(async () => {
+      await f.core.freezeLegacy(f.owner, 1_999_999n, 'BANDWIDTH', 3)
+      await f.core.freezeLegacy(f.receiver, 2_000_000n, 'BANDWIDTH', 3)
+      await f.core.freezeLegacy(f.owner, 1_999_999n, 'ENERGY', 3)
+    })
+    assert.strictEqual(f.core.stakedNetLimitOf(f.owner), 333n)
+    assert.strictEqual(f.core.stakedEnergyLimitOf(f.owner), 1_000n)
+
+    // Two-step recovery prevents 101-vs-100 quota overrun when unfreezeDelayDays === 0 and P97 is off.
+    const f2 = await fixture(false, { unfreezeDelayDays: 0, totalNetLimit: 100 })
+    await f2.core.transact(() => f2.core.freezeLegacy(f2.owner, 1_000_000n, 'BANDWIDTH', 3))
+    await f2.core.transact(async () => assert.isTrue(f2.core.consumeStakedNet(f2.owner, 1)))
+    f2.clock.advanceMs(3_000_000)
+    await f2.core.transact(async () => assert.isTrue(f2.core.consumeStakedNet(f2.owner, 100)))
+    assert.strictEqual(f2.core.stakedNetUsedOf(f2.owner), 100)
+  })
+
+  it('clamps undelegateResource transferUsage so double rounding above 2^53 cannot produce negative usage', async () => {
+    const f = await fixture(true, {
+      allowAdaptiveEnergy: 1,
+      totalEnergyLimit: 9_000_000_000_000_000,
+      adaptiveResourceLimitMultiplier: 1_000,
+    })
+    await f.core.transact(async () => {
+      await f.core.freezeV2(f.owner, 1_000_000n, 'ENERGY')
+      await f.core.delegateResource(f.owner, f.receiver, 1_000_000n, 'ENERGY', false, 0)
+    })
+    f.core['adaptiveEnergy'] = {
+      ...f.core['adaptiveEnergy'],
+      currentLimit: 20_000_000_000_000_000n,
+    }
+    // 2^54 + 6 = 18_014_398_509_481_990n rounds UP in IEEE-754 double to 18_014_398_509_481_992.
+    const highUsage = 18_014_398_509_481_990n
+    f.core['putResourceState'](f.receiver, 'ENERGY', {
+      usage: highUsage,
+      lastMs: NOW,
+      windowSize: 28_800,
+      windowOptimized: false,
+    })
+    await f.core.transact(() =>
+      f.core.undelegateResource(f.owner, f.receiver, 1_000_000n, 'ENERGY'),
+    )
+    assert.strictEqual(f.core.stakedEnergyUsedOf(f.receiver), 0)
+    // Subsequent staked energy consumption must succeed cleanly without division-by-zero.
+    await f.core.transact(async () => f.core.chargeStakedEnergy(f.receiver, 1n))
+    assert.strictEqual(f.core.stakedEnergyUsedOf(f.receiver), 1)
+  })
+
+  it('drops only a P97-overflowing transaction during interval mining instead of wedging the block', async () => {
+    const f = await fixture(true)
+    await f.node.tre.blockTime(30)
+    try {
+      const tx1 = await f.provider.request({
+        method: 'wallet/createtransaction',
+        params: {
+          owner_address: `41${f.owner.toString().slice(2)}`,
+          to_address: `41${f.receiver.toString().slice(2)}`,
+          amount: 10,
+        },
+      })
+      if ('Error' in tx1) throw new Error(tx1.Error)
+      const signed1 = utils.crypto.signTransaction(f.keys[0], tx1)
+      const r1 = await f.provider.request({
+        method: 'wallet/broadcasttransaction',
+        params: signed1,
+      })
+      assert.isTrue(r1.result, JSON.stringify(r1))
+
+      // Queue a second transaction whose execution triggers a P97 ResourceCalculationError at block time.
+      const overflowTxId = 'ff'.repeat(32)
+      f.core['pendingTransactions'].set(overflowTxId, {
+        txid: overflowTxId,
+        record: { txid: overflowTxId, transaction: {}, info: {} },
+        execute: async (state) => {
+          state.chargeStakedEnergy(f.owner, INT64_MAX / 10n)
+          throw new Error('unreachable')
+        },
+      })
+
+      await f.node.tre.mine()
+      assert.isFalse(f.core.pendingIds().includes(overflowTxId))
+      assert.strictEqual(f.core.pendingSize(), 0)
+      const info = await f.provider.request({
+        method: 'wallet/gettransactioninfobyid',
+        params: { value: tx1.txID },
+      })
+      assert.isDefined(info.blockNumber)
+    } finally {
+      await f.node.tre.blockTime(0)
+    }
+  })
+
+  it('does not create a phantom AccountRecord for non-existent P95 HISTORY_DEPLOYER_ADDRESS', async () => {
+    const node = await TronNode.create({
+      runtime: { common: { activatedProposals: [65, 95, 96] } },
+    })
+    const provider = new TronProvider(node)
+    const core = nodeCore(node)
+    const [key] = (await node.admin.accounts()).privateKeys
+    const owner = TronWeb.address.toHex(TronWeb.address.fromPrivateKey(key) as string)
+    await node.tre.mine()
+    const deployerKey = '3462413af4609098e1e27a490f554f260213d685'
+    assert.isUndefined(core['accounts'].get(deployerKey))
+
+    const built = await provider.request({
+      method: 'wallet/triggersmartcontract',
+      params: {
+        owner_address: owner,
+        contract_address: '410000f90827f1c53a10cb7a02335b175320002935',
+        parameter: '0'.repeat(64),
+        fee_limit: 100_000_000,
+      },
+    })
+    const signed = utils.crypto.signTransaction(key, built.transaction!)
+    const reply = await provider.request({ method: 'wallet/broadcasttransaction', params: signed })
+    assert.isTrue(reply.result, JSON.stringify(reply))
+    assert.isUndefined(core['accounts'].get(deployerKey))
+  })
 })

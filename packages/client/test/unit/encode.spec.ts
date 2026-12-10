@@ -352,4 +352,33 @@ describe('transaction encoding', () => {
       'type.googleapis.com/protocol.TransferContract',
     )
   })
+
+  it('encodes large AssetIssueContract byte fields without call-stack overflow', () => {
+    const largeHex = 'ab'.repeat(150_000)
+    const tx = envelope({
+      contract: [
+        {
+          type: 'AssetIssueContract',
+          parameter: {
+            type_url: 'type.googleapis.com/protocol.AssetIssueContract',
+            value: {
+              owner_address: address('11'),
+              name: '41',
+              abbr: '41',
+              total_supply: 100,
+              trx_num: 1,
+              num: 1,
+              start_time: 1000,
+              end_time: 2000,
+              description: largeHex,
+              url: '68747470733a2f2f6578616d706c652e636f6d',
+              id: 'x'.repeat(150_000),
+            },
+          },
+        },
+      ],
+    })
+    const raw = transactionToPb(tx).getRawData().serializeBinary()
+    assert.isAbove(raw.length, 300_000)
+  })
 })

@@ -3,6 +3,7 @@ import { utils } from 'tronweb'
 
 import { boolParam } from '../address.ts'
 import { packTransaction } from './pack.ts'
+import { joinBytes } from './protobufWire.ts'
 import { TransactionEncodingError } from './types.ts'
 
 import type { SignedTronTx } from './types.ts'
@@ -323,8 +324,8 @@ const OWN_ENCODERS: Record<
   // repeated element goes in, every int64 keeps its digits, and a field left
   // at its protobuf default stays out of the bytes
   AssetIssueContract: (proto, value) => {
-    const bytes: number[] = []
-    const varint = (raw: bigint): number[] => {
+    const chunks: Uint8Array[] = []
+    const varint = (raw: bigint): Uint8Array => {
       // negatives ride as their 64-bit two's complement, ten bytes long
       let held = raw < 0n ? raw + (1n << 64n) : raw
       const out: number[] = []
@@ -333,19 +334,19 @@ const OWN_ENCODERS: Record<
         held >>= 7n
       }
       out.push(Number(held))
-      return out
+      return Uint8Array.from(out)
     }
-    const key = (field: number, wire: number): number[] => varint(BigInt(field * 8 + wire))
+    const key = (field: number, wire: number): Uint8Array => varint(BigInt(field * 8 + wire))
     const bytesField = (field: number, raw: unknown): void => {
       const hex = String(raw ?? '')
       if (hex === '') return
       const data = hexToBytes(`0x${hex}`)
-      bytes.push(...key(field, 2), ...varint(BigInt(data.length)), ...data)
+      chunks.push(key(field, 2), varint(BigInt(data.length)), data)
     }
     const intField = (field: number, raw: unknown): void => {
       const held = BigInt(String(raw ?? 0))
       if (held === 0n) return
-      bytes.push(...key(field, 0), ...varint(held))
+      chunks.push(key(field, 0), varint(held))
     }
     bytesField(1, value.owner_address)
     bytesField(2, value.name)
@@ -353,12 +354,13 @@ const OWN_ENCODERS: Record<
     intField(4, value.total_supply)
     for (const entry of Array.isArray(value.frozen_supply) ? value.frozen_supply : []) {
       const row = entry as Record<string, unknown>
-      const tranche: number[] = []
+      const trancheParts: Uint8Array[] = []
       const amount = BigInt(String(row.frozen_amount ?? 0))
-      if (amount !== 0n) tranche.push(...key(1, 0), ...varint(amount))
+      if (amount !== 0n) trancheParts.push(key(1, 0), varint(amount))
       const days = BigInt(String(row.frozen_days ?? 0))
-      if (days !== 0n) tranche.push(...key(2, 0), ...varint(days))
-      bytes.push(...key(5, 2), ...varint(BigInt(tranche.length)), ...tranche)
+      if (days !== 0n) trancheParts.push(key(2, 0), varint(days))
+      const tranche = joinBytes(trancheParts)
+      chunks.push(key(5, 2), varint(BigInt(tranche.length)), tranche)
     }
     intField(6, value.trx_num)
     intField(7, value.precision)
@@ -376,10 +378,11 @@ const OWN_ENCODERS: Record<
     const id = String(value.id ?? '')
     if (id !== '') {
       const data = new TextEncoder().encode(id)
-      bytes.push(...key(41, 2), ...varint(BigInt(data.length)), ...data)
+      chunks.push(key(41, 2), varint(BigInt(data.length)), data)
     }
+    const encoded = joinBytes(chunks)
     return {
-      message: { serializeBinary: () => new Uint8Array(bytes) },
+      message: { serializeBinary: () => encoded },
       typeName: 'AssetIssueContract',
       contractType: proto.Transaction.Contract.ContractType.ASSETISSUECONTRACT,
     }

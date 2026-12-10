@@ -36,7 +36,7 @@ import { adaptContract, assetIdOf } from './contractAdapter.ts'
 import { decodeContractName, isValidContractName } from './contractName.ts'
 
 import type { AssetMeta } from '../../../core/assets.ts'
-import { compactResource } from '../../../core/resourceMath.ts'
+import { ResourceCalculationError, compactResource } from '../../../core/resourceMath.ts'
 import type { AdaptedContract } from './contractAdapter.ts'
 import {
   bindRawData,
@@ -48,8 +48,13 @@ import {
 } from './encode.ts'
 import { packTransaction } from './pack.ts'
 import { printTransaction } from './print.ts'
-import { mergedTransaction, protobufFields, varint } from './protobufWire.ts'
-import type { ProtobufValue } from './protobufWire.ts'
+import {
+  joinBytes,
+  mergeSingularSubmessages,
+  mergedTransaction,
+  protobufFields,
+  varint,
+} from './protobufWire.ts'
 import { buildInternalTransactions, buildTransactionInfo, contractRetOf } from './receipt.ts'
 import {
   HexDecodeError,
@@ -112,11 +117,13 @@ interface TransactionProto {
             getPermissionId(): number
             getProvider_asU8(): Uint8Array
             getContractname_asU8(): Uint8Array
-            getParameter(): {
-              getTypeUrl(): string
-              getValue_asU8(): Uint8Array
-              setValue(value: Uint8Array): void
-            }
+            getParameter():
+              | {
+                  getTypeUrl(): string
+                  getValue_asU8(): Uint8Array
+                  setValue(value: Uint8Array): void
+                }
+              | undefined
           }[]
         }
       | undefined
@@ -153,6 +160,8 @@ function lowerHexFields(value: unknown): unknown {
  * decoder, retaining its original bytes separately. Signed raw_data is never
  * rewritten; the projection is used only to read the other contract fields.
  */
+const PERMISSION_SINGULAR_FIELDS = new Set([2, 3])
+
 function smartContractProjection(bytes: Uint8Array): {
   bytes: Uint8Array
   name: Uint8Array
@@ -160,6 +169,8 @@ function smartContractProjection(bytes: Uint8Array): {
   hasNewContract: boolean
 } {
   const parts: Uint8Array[] = []
+  const smartParts: Uint8Array[] = []
+  const abiParts: Uint8Array[] = []
   let name: Uint8Array = new Uint8Array()
   let nameIsValid = true
   let hasNewContract = false
@@ -169,24 +180,26 @@ function smartContractProjection(bytes: Uint8Array): {
       return
     }
     hasNewContract = true
-    const smartParts: Uint8Array[] = []
     protobufFields(value, (child, childWire, childValue, childRaw) => {
       if (child === 7 && childWire === 2 && childValue instanceof Uint8Array) {
         name = childValue
         nameIsValid &&= isValidContractName(childValue)
-      } else smartParts.push(childRaw)
+      } else if (child === 3 && childWire === 2 && childValue instanceof Uint8Array) {
+        abiParts.push(childValue)
+      } else {
+        smartParts.push(childRaw)
+      }
     })
-    const smart = concatBytes(...smartParts)
-    const length: number[] = []
-    let size = smart.length
-    while (size > 127) {
-      length.push((size & 127) | 128)
-      size = Math.floor(size / 128)
-    }
-    length.push(size)
-    parts.push(concatBytes(Uint8Array.of(0x12), Uint8Array.from(length), smart))
   })
-  return { bytes: concatBytes(...parts), name, nameIsValid, hasNewContract }
+  if (hasNewContract) {
+    if (abiParts.length > 0) {
+      const abi = joinBytes(abiParts)
+      smartParts.push(joinBytes([Uint8Array.of(0x1a), varint(BigInt(abi.length)), abi]))
+    }
+    const smart = joinBytes(smartParts)
+    parts.push(joinBytes([Uint8Array.of(0x12), varint(BigInt(smart.length)), smart]))
+  }
+  return { bytes: joinBytes(parts), name, nameIsValid, hasNewContract }
 }
 
 function protobufInteger(value: bigint): number | bigint {
@@ -211,10 +224,13 @@ function exactEnvelope(raw: RawProto, bytes: Uint8Array) {
   const values: Record<string, bigint> = {}
   const wide = envelopeIntegers.filter(([, , get]) => !Number.isSafeInteger(raw[get]()))
   if (wide.length === 0) return { values, bytes }
-  const fields = protobufFields(bytes)
+  const integers = new Map<number, bigint>()
+  protobufFields(bytes, (field, wire, value) => {
+    if (wire === 0 && typeof value === 'bigint') integers.set(field, value)
+  })
   for (const [id, name, , set] of wide) {
-    const value = fields.get(id)?.at(-1)
-    if (typeof value !== 'bigint') throw new Error('missing int64')
+    const value = integers.get(id)
+    if (value === undefined) throw new Error('missing int64')
     values[name] = BigInt.asIntN(64, value)
     // Only narrow the JSON projection. The signed bytes stay exact.
     raw[set](1)
@@ -225,59 +241,75 @@ function exactEnvelope(raw: RawProto, bytes: Uint8Array) {
 function stateInteger(
   value: Record<string, unknown>,
   key: string,
-  field: ProtobufValue | undefined,
+  field: bigint | undefined,
+  int32 = false,
 ): void {
-  if (typeof field !== 'bigint') return
-  const integer = protobufInteger(field)
+  if (field === undefined) return
+  const integer = int32 ? Number(BigInt.asIntN(32, field)) : protobufInteger(field)
   if (integer !== 0 && integer !== 0n) value[key] = integer
 }
 
 function stateBytes(
   value: Record<string, unknown>,
   key: string,
-  field: ProtobufValue | undefined,
+  field: Uint8Array | undefined,
 ): void {
-  if (field instanceof Uint8Array && field.length > 0) value[key] = bytesToHex(field).slice(2)
+  if (field !== undefined && field.length > 0) value[key] = bytesToHex(field).slice(2)
 }
 
 /** Decode every AssetIssue field without narrowing signed int64 values through number. */
 function assetIssueValue(bytes: Uint8Array): Record<string, unknown> {
-  const fields = protobufFields(bytes)
-  const last = (field: number): ProtobufValue | undefined => fields.get(field)?.at(-1)
-  const frozen = (fields.get(5) ?? []).map((entry) => {
-    const values = entry instanceof Uint8Array ? protobufFields(entry) : new Map()
+  const integers = new Map<number, bigint>()
+  const blobs = new Map<number, Uint8Array>()
+  const frozenRaw: Uint8Array[] = []
+  protobufFields(bytes, (field, wire, value) => {
+    if (wire === 0 && typeof value === 'bigint') integers.set(field, value)
+    else if (wire === 2 && value instanceof Uint8Array) {
+      if (field === 5) frozenRaw.push(value)
+      else blobs.set(field, value)
+    }
+  })
+  const frozen = frozenRaw.map((entry) => {
+    const trancheInts = new Map<number, bigint>()
+    protobufFields(entry, (field, wire, value) => {
+      if (wire === 0 && typeof value === 'bigint') trancheInts.set(field, value)
+    })
     const tranche: Record<string, unknown> = {}
-    stateInteger(tranche, 'frozen_amount', values.get(1)?.at(-1))
-    stateInteger(tranche, 'frozen_days', values.get(2)?.at(-1))
+    stateInteger(tranche, 'frozen_amount', trancheInts.get(1))
+    stateInteger(tranche, 'frozen_days', trancheInts.get(2))
     return tranche
   })
   const value: Record<string, unknown> = {}
-  stateBytes(value, 'owner_address', last(1))
-  stateBytes(value, 'name', last(2))
-  stateBytes(value, 'abbr', last(3))
-  stateInteger(value, 'total_supply', last(4))
+  stateBytes(value, 'owner_address', blobs.get(1))
+  stateBytes(value, 'name', blobs.get(2))
+  stateBytes(value, 'abbr', blobs.get(3))
+  stateInteger(value, 'total_supply', integers.get(4))
   if (frozen.length > 0) value.frozen_supply = frozen
-  stateInteger(value, 'trx_num', last(6))
-  stateInteger(value, 'precision', last(7))
-  stateInteger(value, 'num', last(8))
-  stateInteger(value, 'start_time', last(9))
-  stateInteger(value, 'end_time', last(10))
-  stateInteger(value, 'order', last(11))
-  stateInteger(value, 'vote_score', last(16))
-  stateBytes(value, 'description', last(20))
-  stateBytes(value, 'url', last(21))
-  stateInteger(value, 'free_asset_net_limit', last(22))
-  stateInteger(value, 'public_free_asset_net_limit', last(23))
-  stateInteger(value, 'public_free_asset_net_usage', last(24))
-  stateInteger(value, 'public_latest_free_net_time', last(25))
-  const id = last(41)
-  if (id instanceof Uint8Array && id.length > 0) value.id = new TextDecoder().decode(id)
+  stateInteger(value, 'trx_num', integers.get(6), true)
+  stateInteger(value, 'precision', integers.get(7), true)
+  stateInteger(value, 'num', integers.get(8), true)
+  stateInteger(value, 'start_time', integers.get(9))
+  stateInteger(value, 'end_time', integers.get(10))
+  stateInteger(value, 'order', integers.get(11))
+  stateInteger(value, 'vote_score', integers.get(16), true)
+  stateBytes(value, 'description', blobs.get(20))
+  stateBytes(value, 'url', blobs.get(21))
+  stateInteger(value, 'free_asset_net_limit', integers.get(22))
+  stateInteger(value, 'public_free_asset_net_limit', integers.get(23))
+  stateInteger(value, 'public_free_asset_net_usage', integers.get(24))
+  stateInteger(value, 'public_latest_free_net_time', integers.get(25))
+  const id = blobs.get(41)
+  if (id !== undefined && id.length > 0) value.id = new TextDecoder().decode(id)
   return value
 }
 
 function unfreezeAssetValue(bytes: Uint8Array): Record<string, unknown> {
+  let owner: Uint8Array | undefined
+  protobufFields(bytes, (field, wire, value) => {
+    if (field === 1 && wire === 2 && value instanceof Uint8Array) owner = value
+  })
   const value: Record<string, unknown> = {}
-  stateBytes(value, 'owner_address', protobufFields(bytes).get(1)?.at(-1))
+  stateBytes(value, 'owner_address', owner)
   return value
 }
 
@@ -383,10 +415,14 @@ function protobufTransactionJSON(hex: string): Record<string, unknown> {
     const parameter = entry.getParameter()
     const out: Record<string, unknown> = {
       type: contractTypeName(entry.getType()),
-      parameter: {
-        type_url: parameter.getTypeUrl(),
-        value: bytesField(parameter.getValue_asU8()),
-      },
+      ...(parameter === undefined
+        ? {}
+        : {
+            parameter: {
+              type_url: parameter.getTypeUrl(),
+              value: bytesField(parameter.getValue_asU8()),
+            },
+          }),
     }
     const provider = entry.getProvider_asU8()
     if (provider.length > 0) out.provider = bytesField(provider)
@@ -424,20 +460,32 @@ function decodeHexTransaction(
   if (contracts.length === 0) {
     return { txID, validationError: 'No contract!' }
   }
-  const typeUrl = contracts[0].getParameter().getTypeUrl()
+  const parameter = contracts[0].getParameter()
+  if (parameter === undefined) {
+    return { txID, validationError: 'Contract is missing parameter' }
+  }
+  const typeUrl = parameter.getTypeUrl()
   const type = typeUrl.slice(typeUrl.lastIndexOf('.') + 1)
   // Decode authorities locally: the bundled projection assumes every authority has an account.
   // Only its projection copy is changed; rawBytes remain the signed representation.
   const auths = rawPb.getAuthsList()
   rawPb.clearAuthsList()
-  const parameter = contracts[0].getParameter()
   const valueBytes = parameter.getValue_asU8()
   const projection =
     type === 'CreateSmartContract' ? smartContractProjection(valueBytes) : undefined
   if (projection?.hasNewContract === false) {
     return { txID, validationError: 'CreateSmartContract is missing new_contract' }
   }
-  if (projection !== undefined) parameter.setValue(projection.bytes)
+  const projectedBytes =
+    projection !== undefined
+      ? projection.bytes
+      : type === 'AccountPermissionUpdateContract'
+        ? mergeSingularSubmessages(valueBytes, PERMISSION_SINGULAR_FIELDS)
+        : type === 'AssetIssueContract' &&
+            contracts[0].getType() === CONTRACT_TYPE.AssetIssueContract
+          ? new Uint8Array()
+          : undefined
+  if (projectedBytes !== undefined) parameter.setValue(projectedBytes)
   let rawData: SignedTronTx['raw_data']
   try {
     rawData = deserializeTransaction(type, bytesToHex(rawPb.serializeBinary()).slice(2))
@@ -453,10 +501,10 @@ function decodeHexTransaction(
     rawData = projected as SignedTronTx['raw_data']
     rawData.contract = rawData.contract.slice(0, 1)
     rawData.contract[0].parameter.value = unfreezeAssetValue(
-      contracts[0].getParameter().getValue_asU8(),
+      valueBytes,
     ) as SignedTronTx['raw_data']['contract'][number]['parameter']['value']
   } finally {
-    if (projection !== undefined) parameter.setValue(valueBytes)
+    if (projectedBytes !== undefined) parameter.setValue(valueBytes)
   }
   const first = rawData.contract[0] as unknown as Record<string, unknown>
   if (first.type === 'AssetIssueContract') {
@@ -512,7 +560,7 @@ function decodeHexTransaction(
   for (const extra of contracts.slice(1)) {
     rawData.contract.push({
       type: contractTypeName(extra.getType()),
-      parameter: { type_url: extra.getParameter().getTypeUrl(), value: {} },
+      parameter: { type_url: extra.getParameter()?.getTypeUrl() ?? '', value: {} },
     })
   }
   const tx = {
@@ -804,7 +852,13 @@ function prepareTransaction(tx: SignedTronTx): void {
   // block, the receipt and the reply carry.
   tx.raw_data_hex = bytesToHex(transactionRawBytes(tx)).slice(2)
   tx.txID = transactionId(tx)
-  if (tx.signature !== undefined) tx.signature = tx.signature.map(normalizeSignature)
+  if (tx.signature === null || tx.signature === undefined) {
+    delete tx.signature
+  } else if (!Array.isArray(tx.signature)) {
+    reject('SIGERROR', 'Invalid signature format')
+  } else {
+    tx.signature = tx.signature.map(normalizeSignature)
+  }
 }
 
 /** Signature and chain checks shared by admission and block-time revalidation. */
@@ -1161,7 +1215,7 @@ async function broadcastTransaction(node: NodeCore, params: HandlerParams): Prom
     if (error instanceof DuplicateTransactionError) {
       return broadcastError('DUP_TRANSACTION_ERROR', 'Dup transaction.')
     }
-    if (error instanceof TransactionRejectedError)
+    if (error instanceof TransactionRejectedError || error instanceof ResourceCalculationError)
       return broadcastError('CONTRACT_EXE_ERROR', error.message)
     throw error
   }

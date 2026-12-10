@@ -154,4 +154,49 @@ describe('P97 resource arithmetic', () => {
     assert.strictEqual(increaseResource(old, 100, now + 3_000_000, false, false).usage, 100)
     assert.strictEqual(increaseFixedResource(old, 100, now + 3_000_000), 101)
   })
+
+  it('avoids division by zero in increaseResource when newUsage cancels to zero', () => {
+    // Pre-P97 int64 wrap cancelling oldAverage * oldWindow + newAverage * RESOURCE_WINDOW to 0
+    for (const optimized of [false, true]) {
+      const wrapped = increaseResource(
+        { usage: 9_223_372_036_854n, lastMs: now },
+        9_223_372_036_855n,
+        now,
+        true,
+        optimized,
+        false,
+      )
+      assert.strictEqual(wrapped.usage, 0)
+      assert.strictEqual(wrapped.windowSize, optimized ? 28_800_000 : 28_800)
+
+      // Negative prior usage cancelling against small positive addition
+      const cancelled = increaseResource({ usage: -2, lastMs: now }, 1, now, true, optimized, true)
+      assert.strictEqual(cancelled.usage, 0)
+      assert.strictEqual(cancelled.windowSize, optimized ? 28_800_000 : 28_800)
+    }
+  })
+
+  it('rounds ceilLong accurately even when denominator is negative', () => {
+    // mergeResourceUsage with negative resulting usage exercises ceilLong with negative denominator.
+    const merged = mergeResourceUsage(
+      { usage: -5, lastMs: now, windowSize: 10_000_000, windowOptimized: true },
+      { usage: 0, lastMs: now, windowSize: 10_000_000, windowOptimized: true },
+      0,
+      now,
+      true,
+      true,
+    )
+    // (-5 * 10_000_000) / -5 = 10_000_000; test non-exact division: (-5 * 10_000_000 + 2 * 20_000_000) / -3 = -10_000_000 / -3 = ceil(3_333_333.33) = 3_333_334
+    assert.strictEqual(merged.windowSize, 10_000_000)
+    const nonExact = mergeResourceUsage(
+      { usage: -5, lastMs: now, windowSize: 10_000_000, windowOptimized: true },
+      { usage: 2, lastMs: now, windowSize: 20_000_000, windowOptimized: true },
+      2,
+      now,
+      true,
+      true,
+    )
+    assert.strictEqual(nonExact.usage, -3)
+    assert.strictEqual(nonExact.windowSize, 3_333_334)
+  })
 })

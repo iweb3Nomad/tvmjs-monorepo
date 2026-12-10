@@ -17,17 +17,25 @@ export interface ResourceState extends ResourceWindow {
   lastMs: number
 }
 
+/** Raised when hardened P97 resource arithmetic cannot fit signed 64-bit integer bounds. */
+export class ResourceCalculationError extends RangeError {
+  constructor(message: string) {
+    super(message)
+    this.name = 'ResourceCalculationError'
+  }
+}
+
 /** BigInteger.longValueExact at the same boundaries as ResourceProcessor. */
 export function resourceLong(value: bigint): bigint {
   if (value < INT64_MIN || value > INT64_MAX) {
-    throw new RangeError('P97 resource calculation exceeds int64')
+    throw new ResourceCalculationError('P97 resource calculation exceeds int64')
   }
   return value
 }
 
 export function resourceValue(value: ResourceAmount): bigint {
   if (typeof value === 'number' && !Number.isSafeInteger(value)) {
-    throw new RangeError('P97 resource input must be an exact integer')
+    throw new ResourceCalculationError('P97 resource input must be an exact integer')
   }
   return resourceLong(BigInt(value))
 }
@@ -48,7 +56,11 @@ export function resourceDoubleToLong(value: number): bigint {
 
 function ceilLong(numerator: bigint, denominator: bigint): bigint {
   const quotient = resourceLong(numerator / denominator)
-  return numerator % denominator > 0n ? resourceLong(quotient + 1n) : quotient
+  const remainder = numerator % denominator
+  const roundUp =
+    remainder !== 0n &&
+    ((numerator > 0n && denominator > 0n) || (numerator < 0n && denominator < 0n))
+  return roundUp ? resourceLong(quotient + 1n) : quotient
 }
 
 export function resourceWindowSlots(state: ResourceWindow): bigint {
@@ -146,7 +158,7 @@ export function increaseResource(
   )
   const remaining = resourceLong(arithmetic(oldAverage * oldWindow) / PRECISION)
   let newWindow: bigint
-  if (remaining === 0n) {
+  if (remaining === 0n || newUsage === 0n) {
     newWindow = RESOURCE_WINDOW * (optimized ? WINDOW_PRECISION : 1n)
   } else if (optimized) {
     const remainWindow = windowV2(state) - elapsed(state.lastMs, nowMs) * WINDOW_PRECISION

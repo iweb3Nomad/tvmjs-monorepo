@@ -1,4 +1,4 @@
-import { Lock, bytesToHex, concatBytes, hexToBytes, setLengthLeft } from '@tvmjs/util'
+import { bytesToHex, concatBytes, hexToBytes, setLengthLeft } from '@tvmjs/util'
 import { utils } from 'tronweb'
 
 import { executeTransaction } from '../core/execution.ts'
@@ -324,6 +324,7 @@ async function traceTransaction(
   record: TronTxRecord,
   maxTraceBytes: number,
   options: ParsedTraceOptions,
+  deadline: number,
 ): Promise<TransactionTrace> {
   const execution = record.execution!
   const budget = new TraceBudget(maxTraceBytes)
@@ -335,7 +336,7 @@ async function traceTransaction(
   const disableStorage = options.disableStorage ?? false
   const disableMemory = options.disableMemory ?? false
   const disableStack = options.disableStack ?? false
-  const deadline = Date.now() + options.timeout
+  const events = vmCopy.tvm.events
 
   let touched = new Map<string, Set<string>>()
   const checkpoints: (typeof touched)[] = []
@@ -367,16 +368,21 @@ async function traceTransaction(
   }
   let captureError: unknown
 
+  const guardDeadline = () => {
+    if (captureError !== undefined) throw captureError
+    checkDeadline()
+  }
+
   // Synchronous timeout guard: single-argument listener causes TVM._emit to invoke it synchronously.
   // Throwing a standard Error immediately aborts the VM interpreter loop at the instruction boundary
   // and triggers clean checkpoint rollback in runCall().
-  // This check continues executing on every step even after the structLogs limit is exceeded.
+  // Once structLogs reaches maxSteps, step listeners detach and guardDeadline stays on stepSummary.
   const guardStep = (step: InterpreterStep) => {
     if (captureError !== undefined) throw captureError
     checkDeadline()
     if (structLogs.length >= maxSteps) return
     budget.step(
-      disableMemory ? 0 : step.memory.length,
+      disableMemory ? 0 : Number(step.memoryWordCount) * 32,
       disableStack ? 0 : step.stack.length,
       disableStorage ? 0 : (touched.get(step.address.toString())?.size ?? 0),
     )
@@ -401,6 +407,7 @@ async function traceTransaction(
       if (cachedStorage === undefined) {
         cachedStorage = {}
         for (const slot of slots) {
+          checkDeadline()
           const value = await step.stateManager.getStorage(step.address, hexToBytes(`0x${slot}`))
           cachedStorage[slot] = bareHex(setLengthLeft(value, 32))
         }
@@ -411,8 +418,9 @@ async function traceTransaction(
 
     const memory: string[] = []
     if (!disableMemory) {
-      for (let i = 0; i < step.memory.length; i += 32) {
-        memory.push(bytesToHex(step.memory.subarray(i, i + 32)).slice(2))
+      const stepMemory = step.memory
+      for (let i = 0; i < stepMemory.length; i += 32) {
+        memory.push(bytesToHex(stepMemory.subarray(i, i + 32)).slice(2))
       }
     }
 
@@ -429,6 +437,9 @@ async function traceTransaction(
     })
     if (structLogs.length === maxSteps) {
       clearStorageTracking()
+      events?.removeListener('step', guardStep)
+      events?.removeListener('step', captureListener)
+      events?.on('stepSummary', guardDeadline)
       return
     }
 
@@ -459,10 +470,11 @@ async function traceTransaction(
       })
       .finally(resolve)
   }
-  const events = vmCopy.tvm.events
   // Keep all replay writes speculative, including errors detected after the
   // final opcode (for example an oversized return value).
   await vmCopy.stateManager.checkpoint()
+  const prevCaptureStepMemory = vmCopy.tvm.captureStepMemory
+  if (disableMemory) vmCopy.tvm.captureStepMemory = false
   events?.on('beforeMessage', beforeMessage)
   events?.on('afterMessage', afterMessage)
   events?.on('step', guardStep)
@@ -482,10 +494,12 @@ async function traceTransaction(
     structLogs.length = 0
     throw error
   } finally {
+    vmCopy.tvm.captureStepMemory = prevCaptureStepMemory
     events?.removeListener('beforeMessage', beforeMessage)
     events?.removeListener('afterMessage', afterMessage)
     events?.removeListener('step', guardStep)
     events?.removeListener('step', captureListener)
+    events?.removeListener('stepSummary', guardDeadline)
     clearStorageTracking()
     await vmCopy.stateManager.revert()
   }
@@ -496,15 +510,11 @@ async function traceDiagnostic(
   record: TronTxRecord,
   maxTraceBytes: number,
   options: ParsedTraceOptions,
+  deadline: number,
 ): Promise<TransactionDiagnosticTrace> {
   const execution = record.execution!
   await vmCopy.stateManager.setStateRoot(execution.stateRoot)
-  const tracer = new DiagnosticTracer(
-    vmCopy,
-    maxTraceBytes,
-    Date.now() + options.timeout,
-    options.tracerConfig,
-  )
+  const tracer = new DiagnosticTracer(vmCopy, maxTraceBytes, deadline, options.tracerConfig)
   await vmCopy.stateManager.checkpoint()
   tracer.attach()
   try {
@@ -520,8 +530,47 @@ const MAX_QUEUED_TRACES = 32
 
 export function createDebugApi(node: NodeCore): DebugApi {
   // The API is shared per node. Concurrent replays would each allocate a VM and trace budget.
-  const traceLock = new Lock()
-  let activeAndQueuedTraces = 0
+  let activeTrace = false
+  interface QueuedTrace {
+    resolve: () => void
+    reject: (error: unknown) => void
+    timer?: ReturnType<typeof setTimeout>
+  }
+  const traceQueue: QueuedTrace[] = []
+  const releaseTraceSlot = () => {
+    const next = traceQueue.shift()
+    if (next !== undefined) {
+      if (next.timer !== undefined) clearTimeout(next.timer)
+      next.resolve()
+    } else {
+      activeTrace = false
+    }
+  }
+  const acquireTraceSlot = (deadline: number): Promise<void> => {
+    if (!activeTrace) {
+      activeTrace = true
+      return Promise.resolve()
+    }
+    if (traceQueue.length >= MAX_QUEUED_TRACES) {
+      return Promise.reject(new TraceQueueFullError())
+    }
+    const remaining = deadline - Date.now()
+    if (remaining <= 0) {
+      return Promise.reject(new TraceTimeoutError())
+    }
+    return new Promise<void>((resolve, reject) => {
+      const entry: QueuedTrace = { resolve, reject }
+      entry.timer = setTimeout(() => {
+        const index = traceQueue.indexOf(entry)
+        if (index !== -1) {
+          traceQueue.splice(index, 1)
+          reject(new TraceTimeoutError())
+        }
+      }, remaining)
+      entry.timer.unref?.()
+      traceQueue.push(entry)
+    })
+  }
   function traceTransactionApi(
     txid: string,
     options?: StructLoggerTraceOptions,
@@ -540,33 +589,86 @@ export function createDebugApi(node: NodeCore): DebugApi {
   ): Promise<TransactionTrace | TransactionDiagnosticTrace> {
     const parsedOptions = parseTraceOptions(options)
     const id = transactionHash(txid).slice(2)
-    if (activeAndQueuedTraces >= 1 + MAX_QUEUED_TRACES) throw new TraceQueueFullError()
-    activeAndQueuedTraces++
-    await traceLock.acquire()
+    const deadline = Date.now() + parsedOptions.timeout
+    await acquireTraceSlot(deadline)
+    let releaseDeferred = false
     try {
-      const { record, vmCopy } = await node.withWriteLock(async () => {
-        const record = node.txs.get(id)
-        if (record === undefined) throw new TraceError(`transaction ${id} not found`, 'UNAVAILABLE')
-        if (record.blockNumber === undefined)
-          throw new TraceError('transaction has no block assigned', 'UNAVAILABLE')
-        if (record.execution === undefined)
-          throw new TraceError(
-            'transaction did not execute in the VM, no trace available',
-            'UNAVAILABLE',
-          )
-        const vmCopy = await node.vm.shallowCopy()
-        return { record, vmCopy }
+      const remaining = deadline - Date.now()
+      if (remaining <= 0) throw new TraceTimeoutError()
+      let timedOut = false
+      const lockPromise = node.withWriteLock(
+        async () => {
+          if (timedOut || Date.now() > deadline) throw new TraceTimeoutError()
+          const record = node.txs.get(id)
+          if (record === undefined)
+            throw new TraceError(`transaction ${id} not found`, 'UNAVAILABLE')
+          if (record.blockNumber === undefined)
+            throw new TraceError('transaction has no block assigned', 'UNAVAILABLE')
+          if (record.execution === undefined)
+            throw new TraceError(
+              'transaction did not execute in the VM, no trace available',
+              'UNAVAILABLE',
+            )
+          const vmCopy = await node.vm.shallowCopy()
+          return { record, vmCopy }
+        },
+        { deadline, onTimeout: () => new TraceTimeoutError() },
+      )
+      let lockSettled = false
+      const onLockDone = lockPromise.then(
+        () => {
+          lockSettled = true
+        },
+        () => {
+          lockSettled = true
+        },
+      )
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const timeoutPromise = new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => {
+          timedOut = true
+          reject(new TraceTimeoutError())
+        }, remaining)
+        timer.unref?.()
       })
-      if (parsedOptions.tracer === 'diagnostic') {
-        return await traceDiagnostic(vmCopy, record, node.runtime.maxTraceBytes, parsedOptions)
+      let record: TronTxRecord
+      let vmCopy: VM
+      try {
+        ;({ record, vmCopy } = await Promise.race([lockPromise, timeoutPromise]))
+      } catch (error) {
+        if (!lockSettled) {
+          // If withWriteLock is wrapped/overridden without deadline cancellation (or shallowCopy
+          // is still finishing), keep the trace slot reserved until lockPromise settles so
+          // subsequent requests queue in the bounded traceQueue instead of accumulating waiters.
+          releaseDeferred = true
+          void onLockDone.finally(releaseTraceSlot)
+        }
+        throw error
+      } finally {
+        if (timer !== undefined) clearTimeout(timer)
       }
-      return await traceTransaction(vmCopy, record, node.runtime.maxTraceBytes, parsedOptions)
+      if (Date.now() > deadline) throw new TraceTimeoutError()
+      if (parsedOptions.tracer === 'diagnostic') {
+        return await traceDiagnostic(
+          vmCopy,
+          record,
+          node.runtime.maxTraceBytes,
+          parsedOptions,
+          deadline,
+        )
+      }
+      return await traceTransaction(
+        vmCopy,
+        record,
+        node.runtime.maxTraceBytes,
+        parsedOptions,
+        deadline,
+      )
     } catch (error) {
       if (error instanceof TraceError || error instanceof InvalidParamsError) throw error
       throw new TraceReplayError({ cause: error })
     } finally {
-      activeAndQueuedTraces--
-      traceLock.release()
+      if (!releaseDeferred) releaseTraceSlot()
     }
   }
 

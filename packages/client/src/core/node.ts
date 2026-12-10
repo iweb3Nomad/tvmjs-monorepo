@@ -41,6 +41,7 @@ import {
   TransactionRejectedError,
 } from './mining.ts'
 import {
+  ResourceCalculationError,
   compactResource,
   increaseFixedResource,
   increaseResource,
@@ -454,6 +455,17 @@ function copyGenesis(config: GenesisConfig): GenesisConfig {
  * TRON wire semantics (base58, protobuf, response shapes) live in the dialect
  * layer, not here.
  */
+export interface WriteLockOptions {
+  deadline?: number
+  onTimeout?: () => Error
+}
+
+interface WriteWaiter {
+  start: () => void
+  reject: (error: unknown) => void
+  timer?: ReturnType<typeof setTimeout>
+}
+
 export class NodeCore {
   /** The node's owned startup configuration; never returned by reference. */
   private readonly configState: ResolvedConfig
@@ -522,7 +534,8 @@ export class NodeCore {
   totalNetWeightTrx: bigint
   totalEnergyWeightTrx: bigint
   totalTronPowerWeightTrx: bigint
-  private writeQueue: Promise<unknown>
+  private writeLockHeld = false
+  private readonly writeWaiters: WriteWaiter[] = []
   private lastWriteQueueYield = performance.now()
   private readonly lockHolder: AsyncLocalStorage<{ active: boolean }>
   private blockTimer: ReturnType<typeof setInterval> | undefined
@@ -601,7 +614,6 @@ export class NodeCore {
     this.totalNetWeightTrx = source?.totalNetWeightTrx ?? 0n
     this.totalEnergyWeightTrx = source?.totalEnergyWeightTrx ?? 0n
     this.totalTronPowerWeightTrx = source?.totalTronPowerWeightTrx ?? 0n
-    this.writeQueue = Promise.resolve()
     this.journal = undefined
   }
 
@@ -746,28 +758,80 @@ export class NodeCore {
    * before a write or after it, never the middle of one. Reentrant: a task
    * already holding the lock runs nested acquisitions inline.
    */
-  withWriteLock<T>(task: () => Promise<T>): Promise<T> {
+  withWriteLock<T>(task: () => Promise<T>, options?: WriteLockOptions): Promise<T> {
     if (this.lockHolder.getStore()?.active === true) return task()
-    const run = this.writeQueue.then(async () => {
-      // A burst of requests can otherwise run entirely as promise microtasks.
-      if (performance.now() - this.lastWriteQueueYield >= WRITE_QUEUE_SLICE_MS) {
-        await yieldToEventLoop()
-        this.lastWriteQueueYield = performance.now()
-      }
-      const owner = { active: true }
-      return this.lockHolder.run(owner, async () => {
-        try {
-          return await task()
-        } finally {
-          owner.active = false
+    const deadline = options?.deadline
+    const makeTimeoutError = () =>
+      options?.onTimeout?.() ?? new Error('Timed out waiting for node write lock')
+    if (deadline !== undefined && deadline - Date.now() <= 0) {
+      return Promise.reject(makeTimeoutError())
+    }
+
+    const execute = async (): Promise<T> => {
+      try {
+        // A burst of requests can otherwise run entirely as promise microtasks.
+        if (performance.now() - this.lastWriteQueueYield >= WRITE_QUEUE_SLICE_MS) {
+          await yieldToEventLoop()
+          this.lastWriteQueueYield = performance.now()
         }
-      })
+        if (deadline !== undefined && Date.now() > deadline) {
+          throw makeTimeoutError()
+        }
+        const owner = { active: true }
+        return await this.lockHolder.run(owner, async () => {
+          try {
+            return await task()
+          } finally {
+            owner.active = false
+          }
+        })
+      } finally {
+        this.releaseWriteLock()
+      }
+    }
+
+    if (!this.writeLockHeld) {
+      this.writeLockHeld = true
+      return Promise.resolve().then(execute)
+    }
+
+    return new Promise<T>((resolve, reject) => {
+      const waiter: WriteWaiter = {
+        start: () => {
+          if (waiter.timer !== undefined) {
+            clearTimeout(waiter.timer)
+            waiter.timer = undefined
+          }
+          Promise.resolve().then(execute).then(resolve, reject)
+        },
+        reject,
+      }
+      if (deadline !== undefined) {
+        const remaining = deadline - Date.now()
+        if (remaining <= 0) {
+          reject(makeTimeoutError())
+          return
+        }
+        waiter.timer = setTimeout(() => {
+          const index = this.writeWaiters.indexOf(waiter)
+          if (index !== -1) {
+            this.writeWaiters.splice(index, 1)
+            reject(makeTimeoutError())
+          }
+        }, remaining)
+        waiter.timer.unref?.()
+      }
+      this.writeWaiters.push(waiter)
     })
-    this.writeQueue = run.then(
-      () => undefined,
-      () => undefined,
-    )
-    return run
+  }
+
+  private releaseWriteLock(): void {
+    const next = this.writeWaiters.shift()
+    if (next !== undefined) {
+      next.start()
+    } else {
+      this.writeLockHeld = false
+    }
   }
 
   /**
@@ -1046,7 +1110,11 @@ export class NodeCore {
       try {
         await pending.transact(() => transaction.execute(pending))
       } catch (error) {
-        if (!(error instanceof TransactionRejectedError)) throw error
+        if (
+          !(error instanceof TransactionRejectedError) &&
+          !(error instanceof ResourceCalculationError)
+        )
+          throw error
       }
     }
     this.pendingState = pending
@@ -1078,7 +1146,12 @@ export class NodeCore {
           try {
             executed.push(await this.transact(() => transaction.execute(this)))
           } catch (error) {
-            if (!skipRejected || !(error instanceof TransactionRejectedError)) throw error
+            if (
+              !skipRejected ||
+              (!(error instanceof TransactionRejectedError) &&
+                !(error instanceof ResourceCalculationError))
+            )
+              throw error
             rejected.push({ txid: transaction.txid, error })
           }
         }
@@ -1470,7 +1543,9 @@ export class NodeCore {
       originEnergyUsage = share
       if (originLeft < originEnergyUsage) originEnergyUsage = originLeft
       if (capByLimit && originCap < originEnergyUsage) originEnergyUsage = originCap
-      this.chargeStakedEnergy(origin, originEnergyUsage)
+      if (originEnergyUsage > 0n || (await this.getAccount(origin)) !== undefined) {
+        this.chargeStakedEnergy(origin, originEnergyUsage)
+      }
     }
     const callerUsed = energyUsed - originEnergyUsage
     const billableStake = stakeV2 && !fixedCallerRatio ? 0n : stakeEnergyLeft
@@ -1651,6 +1726,9 @@ export class NodeCore {
         rejected: false,
       })
     }
+    const prevCaptureStepMemory = tvm.captureStepMemory
+    const disableStepMemory = (tvm.events?.listenerCount('step') ?? 0) === 0
+    if (disableStepMemory) tvm.captureStepMemory = false
     tvm.events?.on('beforeMessage', onBeforeMessage)
     tvm.events?.on('afterMessage', onAfterMessage)
     tvm.events?.on('step', onStep)
@@ -1658,6 +1736,7 @@ export class NodeCore {
       internalTxs,
       slots,
       detach: () => {
+        if (disableStepMemory) tvm.captureStepMemory = prevCaptureStepMemory
         tvm.events?.off('beforeMessage', onBeforeMessage)
         tvm.events?.off('afterMessage', onAfterMessage)
         tvm.events?.off('step', onStep)
@@ -2725,6 +2804,10 @@ export class NodeCore {
       } else {
         transferUsage = Math.min(maxUsage, allFrozen === 0n ? 0 : Math.trunc(ratioUsage))
       }
+      const receiverUsage = BigInt(receiverUpdated.usage)
+      if (receiverUsage >= 0n && BigInt(transferUsage) > receiverUsage) {
+        transferUsage = compactResource(receiverUsage)
+      }
       acquired[field] -= amountSun
     }
     receiverRecord.acquired = acquired
@@ -2950,17 +3033,13 @@ export class NodeCore {
 
   /** weight × grid/total, in the double arithmetic the quota is defined in */
   private gridShare(weightSun: bigint, totalLimit: ResourceAmount, totalWeightTrx: bigint): bigint {
+    const v2 = this.configState.chainParameters.unfreezeDelayDays > 0
     if (this.common.isActivatedProposal(97)) {
-      return resourceGlobalLimit(
-        weightSun,
-        totalLimit,
-        totalWeightTrx,
-        this.configState.chainParameters.unfreezeDelayDays > 0,
-      )
+      return resourceGlobalLimit(weightSun, totalLimit, totalWeightTrx, v2)
     }
     if (totalWeightTrx <= 0n) return 0n
-    const weight = Number(weightSun) / 1e6
-    return BigInt(Math.trunc(weight * (Number(totalLimit) / Number(totalWeightTrx))))
+    const weight = v2 ? Number(weightSun) / 1e6 : Number(weightSun / TRX_SUN)
+    return resourceDoubleToLong(weight * (Number(totalLimit) / Number(totalWeightTrx)))
   }
 
   /** staked bandwidth used right now, decayed */
@@ -3059,11 +3138,9 @@ export class NodeCore {
             this.totalEnergyWeightTrx,
             false,
           )
-        : BigInt(
-            Math.trunc(
-              Number(balance / TRX_SUN) *
-                (Number(this.totalEnergyCurrentLimit) / Number(this.totalEnergyWeightTrx)),
-            ),
+        : resourceDoubleToLong(
+            Number(balance / TRX_SUN) *
+              (Number(this.totalEnergyCurrentLimit) / Number(this.totalEnergyWeightTrx)),
           )
     }
     const left = limit - BigInt(this.stakedEnergyUsedOf(address))
@@ -3075,40 +3152,13 @@ export class NodeCore {
     const limit = this.stakedNetLimitOf(address)
     const used = this.stakedNetUsedOf(address)
     if (BigInt(used) + BigInt(bytes) > limit) return false
-    if (
-      this.common.isActivatedProposal(97) ||
-      this.configState.chainParameters.unfreezeDelayDays > 0
-    ) {
-      this.putResourceState(
-        address,
-        'BANDWIDTH',
-        this.increasedResource(address, 'BANDWIDTH', bytes),
-      )
-      return true
-    }
-    const ledger = this.accounts.get(addressKey(address))?.stakedNet
-    const now = Math.max(ledger?.lastMs ?? 0, this.resourceTimeMs())
-    this.recordFor(address).stakedNet = {
-      usedBytes: windowedUsage(ledger?.usedBytes ?? 0, ledger?.lastMs ?? now, now, bytes),
-      lastMs: now,
-    }
+    this.putResourceState(address, 'BANDWIDTH', this.increasedResource(address, 'BANDWIDTH', bytes))
     return true
   }
 
   /** bill staked energy the execution already drew */
   chargeStakedEnergy(address: Address, units: bigint): void {
-    const ledger = this.accounts.get(addressKey(address))?.energyLedger
-    const now = this.resourceTimeMs()
-    if (
-      this.common.isActivatedProposal(97) ||
-      this.configState.chainParameters.unfreezeDelayDays > 0
-    ) {
-      this.putResourceState(address, 'ENERGY', this.increasedResource(address, 'ENERGY', units))
-    } else
-      this.recordFor(address).energyLedger = {
-        used: windowedUsage(ledger?.used ?? 0, ledger?.lastMs ?? now, now, units),
-        lastMs: Math.max(ledger?.lastMs ?? now, now),
-      }
+    this.putResourceState(address, 'ENERGY', this.increasedResource(address, 'ENERGY', units))
     // Billing stamps both resource contributors, including a zero staked share.
     this.addBlockEnergyUsage(units)
     this.noteOperation(address)

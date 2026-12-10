@@ -20,6 +20,7 @@ import {
 } from '../permission.ts'
 import { accountIdHolder, hexToUtf8Loose } from './asset.ts'
 import { parseHexField } from './chain.ts'
+import { hasLoneSurrogate } from './contractName.ts'
 import { boundContractName, hasInvalidContractName } from './encode.ts'
 import {
   adaptCancelAllUnfreezeV2,
@@ -482,7 +483,9 @@ function adaptCreateSmart(ctx: AdaptContext): AdaptResult {
     validate: async (n) => {
       // Any.unpack(CreateSmartContract) rejects invalid protobuf string bytes
       // before origin, length or other deployment fields are examined.
-      if (hasInvalidContractName(tx)) return 'Cannot get CreateSmartContract from transaction'
+      if (hasInvalidContractName(tx) || hasLoneSurrogate(contractName)) {
+        return 'Cannot get CreateSmartContract from transaction'
+      }
       // the deployer signs as owner, so it is also the contract's origin
       if (
         newContract.origin_address !== undefined &&

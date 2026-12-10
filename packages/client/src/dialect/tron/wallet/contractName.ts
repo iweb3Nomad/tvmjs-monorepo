@@ -30,3 +30,18 @@ export function isValidContractName(bytes: Uint8Array): boolean {
     return false
   }
 }
+
+/** Reports whether a JS string contains an unpaired UTF-16 surrogate code unit. */
+export function hasLoneSurrogate(text: string): boolean {
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i)
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = text.charCodeAt(i + 1)
+      if (next >= 0xdc00 && next <= 0xdfff) i++
+      else return true
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return true
+    }
+  }
+  return false
+}

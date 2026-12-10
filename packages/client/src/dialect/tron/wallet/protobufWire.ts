@@ -1,6 +1,17 @@
-import { concatBytes } from '@tvmjs/util'
-
 export type ProtobufValue = bigint | Uint8Array
+
+/** Concatenate an arbitrary number of byte slices without spreading onto the call stack. */
+export function joinBytes(chunks: readonly Uint8Array[]): Uint8Array {
+  let total = 0
+  for (const chunk of chunks) total += chunk.length
+  const result = new Uint8Array(total)
+  let offset = 0
+  for (const chunk of chunks) {
+    result.set(chunk, offset)
+    offset += chunk.length
+  }
+  return result
+}
 
 export function protobufFields(
   bytes: Uint8Array,
@@ -87,8 +98,33 @@ const rawData: Schema = {
 
 function encodeField({ id, wire, value }: WireField): Uint8Array {
   const key = varint(BigInt(id * 8 + wire))
-  if (typeof value === 'bigint') return concatBytes(key, varint(value))
-  return concatBytes(key, ...(wire === 2 ? [varint(BigInt(value.length))] : []), value)
+  if (typeof value === 'bigint') return joinBytes([key, varint(value)])
+  return wire === 2
+    ? joinBytes([key, varint(BigInt(value.length)), value])
+    : joinBytes([key, value])
+}
+
+/** Merge repeated occurrences of singular embedded message fields so google-protobuf JS does not overwrite earlier fragments. */
+export function mergeSingularSubmessages(
+  bytes: Uint8Array,
+  singularFields: ReadonlySet<number>,
+): Uint8Array {
+  const parts: Uint8Array[] = []
+  const merged = new Map<number, Uint8Array[]>()
+  protobufFields(bytes, (field, wire, value, raw) => {
+    if (wire === 2 && value instanceof Uint8Array && singularFields.has(field)) {
+      const existing = merged.get(field)
+      if (existing === undefined) merged.set(field, [value])
+      else existing.push(value)
+    } else {
+      parts.push(raw)
+    }
+  })
+  if (merged.size === 0) return bytes
+  for (const [field, slices] of merged) {
+    parts.push(encodeField({ id: field, wire: 2, value: joinBytes(slices) }))
+  }
+  return joinBytes(parts)
 }
 
 /** Protobuf message merge: scalar last wins, repeated append, singular messages merge. */
@@ -110,7 +146,7 @@ function canonicalMessage(packet: Uint8Array, schema: Schema): Uint8Array {
     if (type.message !== undefined) {
       const messages = type.repeated
         ? entries.map(({ value }) => value as Uint8Array)
-        : [concatBytes(...entries.map(({ value }) => value as Uint8Array))]
+        : [joinBytes(entries.map(({ value }) => value as Uint8Array))]
       for (const message of messages)
         parts.push(encodeField({ id, wire: 2, value: canonicalMessage(message, type.message) }))
     } else {
@@ -125,8 +161,8 @@ function canonicalMessage(packet: Uint8Array, schema: Schema): Uint8Array {
   // Java UnknownFieldSet writes fields after the schema fields, by number and wire family.
   const wireOrder: Record<number, number> = { 0: 0, 5: 1, 1: 2, 2: 3 }
   unknown.sort((a, b) => a.id - b.id || wireOrder[a.wire] - wireOrder[b.wire])
-  parts.push(...unknown.map(encodeField))
-  return concatBytes(...parts)
+  for (const entry of unknown) parts.push(encodeField(entry))
+  return joinBytes(parts)
 }
 
 /** Normalize before the generated decoder can replace an earlier raw_data fragment. */
@@ -140,6 +176,8 @@ export function mergedTransaction(packet: Uint8Array): { packet: Uint8Array; raw
   })
   if (fragments.length === 0) return { packet }
   // Hash and expose one canonical raw_data form for both single and split fields.
-  const raw = canonicalMessage(concatBytes(...fragments), rawData)
-  return { raw, packet: concatBytes(encodeField({ id: 1, wire: 2, value: raw }), ...rest) }
+  const raw = canonicalMessage(joinBytes(fragments), rawData)
+  const packetParts = [encodeField({ id: 1, wire: 2, value: raw })]
+  for (const part of rest) packetParts.push(part)
+  return { raw, packet: joinBytes(packetParts) }
 }
