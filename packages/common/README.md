@@ -251,7 +251,7 @@ Parameter defaults are checked again after initialization. `isCompatibleWith()` 
 
 ## Builds and development
 
-ES modules, CommonJS and browser builds are supported. The repository validation environment uses Node `24.22.1`.
+ES modules, CommonJS and browser builds are supported. The repository validation environment uses Node `24.24.0`.
 
 ```sh
 npm run test:node --workspace @tvmjs/common
