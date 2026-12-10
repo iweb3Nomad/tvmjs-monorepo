@@ -11,7 +11,7 @@ import {
   createAddressFromString,
   createZeroAddress,
 } from '@tvmjs/util'
-import { assert, describe, expect, it } from 'vitest'
+import { assert, describe, expect, it, vi } from 'vitest'
 
 import { Blockchain } from '../src/blockchain.ts'
 import { CLIQUE_NONCE_AUTH, CLIQUE_NONCE_DROP, CliqueConsensus } from '../src/consensus/clique.ts'
@@ -1676,5 +1676,102 @@ describe('Clique: DB votes persistence across reload', () => {
     const restoredVotes = (consensus as any)._cliqueLatestVotes
     const hasVoteForD = restoredVotes.some((v: any) => v[1][1].equals(SIGNER_D.address))
     assert.isFalse(hasVoteForD, 'Pending votes for authorized signer D must be discarded from DB!')
+  })
+
+  it('propagates ancestor lookup errors instead of failing open in cliqueCheckRecentlySigned', async () => {
+    const { blocks, blockchain } = await initWithSigners([SIGNER_A, SIGNER_B, SIGNER_C])
+    await addNextBlock(blockchain, blocks, SIGNER_A)
+
+    const consensus = blockchain.consensus as CliqueConsensus
+    const block2 = getBlock(blockchain, blocks[1], SIGNER_A)
+    const getHeaderSpy = vi
+      .spyOn(blockchain.dbManager, 'getHeader')
+      .mockRejectedValueOnce(new Error('db read failure'))
+
+    try {
+      await consensus.validateConsensus(block2)
+      assert.fail('expected validateConsensus to propagate ancestor lookup failure')
+    } catch (error) {
+      assert.include((error as Error).message, 'db read failure')
+    } finally {
+      getHeaderSpy.mockRestore()
+    }
+  })
+
+  it('serializes concurrent _prepareConsensusUpdate calls without clobbering pending DB ops', async () => {
+    const { blockchain } = await initWithSigners([SIGNER_A, SIGNER_B, SIGNER_C])
+    const consensus = blockchain.consensus as CliqueConsensus
+
+    let releaseFirst!: () => void
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve
+    })
+    const events: string[] = []
+
+    const firstPromise = (consensus as any)._prepareConsensusUpdate(async () => {
+      events.push('first:start')
+      ;(consensus as any)._pendingDBOps.set('k1', { type: 'put', key: 'k1', value: 'v1' })
+      await firstGate
+      ;(consensus as any)._pendingDBOps.set('k1b', { type: 'put', key: 'k1b', value: 'v1b' })
+      events.push('first:end')
+    })
+
+    const secondPromise = (consensus as any)._prepareConsensusUpdate(async () => {
+      events.push('second:start')
+      ;(consensus as any)._pendingDBOps.set('k2', { type: 'put', key: 'k2', value: 'v2' })
+      events.push('second:end')
+    })
+
+    await Promise.resolve()
+    releaseFirst()
+
+    const [first, second] = await Promise.all([firstPromise, secondPromise])
+    assert.deepEqual(events, ['first:start', 'first:end', 'second:start', 'second:end'])
+    assert.deepEqual(
+      first.dbOps.map((op: { key: string }) => op.key),
+      ['k1', 'k1b'],
+    )
+    assert.deepEqual(
+      second.dbOps.map((op: { key: string }) => op.key),
+      ['k2'],
+    )
+  })
+
+  it('does not deadlock when public setup() and putBlock() run concurrently', async () => {
+    const { blocks, blockchain } = await initWithSigners([SIGNER_A])
+    const consensus = blockchain.consensus as CliqueConsensus
+    const block1 = getBlock(blockchain, blocks[0], SIGNER_A)
+
+    let setupEntered!: () => void
+    let resumeSetup!: () => void
+    const enteredPromise = new Promise<void>((resolve) => {
+      setupEntered = resolve
+    })
+    const resumePromise = new Promise<void>((resolve) => {
+      resumeSetup = resolve
+    })
+
+    const origSnapshots = (consensus as any).getCliqueSnapshots.bind(consensus)
+    const snapshotsSpy = vi
+      .spyOn(consensus as any, 'getCliqueSnapshots')
+      .mockImplementationOnce(async () => {
+        const snapshots = await origSnapshots()
+        setupEntered()
+        await resumePromise
+        return snapshots
+      })
+
+    try {
+      const setupPromise = consensus.setup({ blockchain })
+      await enteredPromise
+      const putPromise = blockchain.putBlock(block1)
+      await Promise.resolve()
+      resumeSetup()
+
+      await Promise.all([setupPromise, putPromise])
+      assert.deepEqual((await blockchain.getCanonicalHeadBlock()).hash(), block1.hash())
+    } finally {
+      snapshotsSpy.mockRestore()
+    }
   })
 })

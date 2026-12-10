@@ -10,7 +10,7 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/)
 
 - Resume block iteration from the updated cursor when a callback moves it or triggers a reorganization.
 
-- Count callbacks that delete the current block and rewind the cursor toward `maxBlocks`, so the limit applies consistently to callback executions.
+- Count callbacks that delete the current block (whether rewinding or stopping iteration) toward `maxBlocks` and the returned count, so the counter matches callback executions consistently.
 
 - Preserve lock ownership across nested operations on multiple blockchain instances.
 - Retain the signer state preceding the Clique history window and restore ancestor signers from the snapshot for that block hash.
@@ -18,6 +18,7 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/)
 - Pin `@tvmjs/common@1.3.0`, `@tvmjs/block@1.2.1` and `@tvmjs/mpt@1.0.3`. Publish after these dependencies and before projects selecting this blockchain version.
 - Add explicit iterator lock contexts for callback mutations without AsyncLocalStorage, preserving mutual exclusion for external concurrent writes.
 - Persist Clique snapshots by block hash and atomically update them with block imports and canonical rewinds. Restore votes after restart/reorg, initialize consensus once, and persist the canonical head when deleting blocks.
+- Propagate ancestor header lookup errors in Clique recent-signer checks instead of failing open, serialize Clique consensus state updates under a consistent chain-before-consensus lock order so `setup()` and `putBlock()` cannot deadlock, and deduplicate concurrent consensus initialization calls.
 
 ### Clique recovery behavior
 

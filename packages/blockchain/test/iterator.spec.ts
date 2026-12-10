@@ -441,7 +441,7 @@ describe('blockchain test', () => {
     assert.strictEqual(error, null, 'no error')
 
     let deleted = false
-    await blockchain.iterator('test-del', async (block: Block, _reorg, context) => {
+    const count = await blockchain.iterator('test-del', async (block: Block, _reorg, context) => {
       if (block.header.number === 5n) {
         // Use context.delBlock (or pass context to delBlock) to delete block safely in callback
         await context?.delBlock(block.hash())
@@ -450,6 +450,7 @@ describe('blockchain test', () => {
     })
 
     assert.isTrue(deleted, 'should have executed delBlock in callback without deadlocking')
+    assert.strictEqual(count, 5, 'count includes the callback that deleted the current block')
     // Head should remain at block 4 (parent of deleted block 5), not pointing to deleted block 5
     const head = await blockchain.getIteratorHead('test-del')
     assert.strictEqual(head.header.number, 4n, 'iterator head must not advance to deleted block 5')

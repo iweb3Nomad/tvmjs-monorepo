@@ -232,6 +232,7 @@ export class Blockchain implements BlockchainInterface {
   // Shallow copies share the mutex and its current owner.
   private readonly _lockState: { owner?: symbol } = {}
   private _initializedConsensus = new WeakSet<Consensus>()
+  private _initializingConsensus = new WeakMap<Consensus, Promise<void>>()
 
   /** Initializes each configured consensus instance once for this chain. */
   private async _initializeConsensus(
@@ -240,9 +241,24 @@ export class Blockchain implements BlockchainInterface {
   ): Promise<void> {
     const consensus = this.consensus
     if (consensus === undefined || this._initializedConsensus.has(consensus)) return
-    await consensus.setup({ blockchain: this, lockContext })
-    if (initializeGenesis) await consensus.genesisInit(this.genesisBlock)
-    this._initializedConsensus.add(consensus)
+    const inFlight = this._initializingConsensus.get(consensus)
+    if (inFlight !== undefined) {
+      await inFlight
+      return
+    }
+    const initPromise = (async () => {
+      await consensus.setup({ blockchain: this, lockContext })
+      if (initializeGenesis) await consensus.genesisInit(this.genesisBlock)
+      this._initializedConsensus.add(consensus)
+    })()
+    this._initializingConsensus.set(consensus, initPromise)
+    try {
+      await initPromise
+    } finally {
+      if (this._initializingConsensus.get(consensus) === initPromise) {
+        this._initializingConsensus.delete(consensus)
+      }
+    }
   }
 
   /**
@@ -1199,6 +1215,7 @@ export class Blockchain implements BlockchainInterface {
                   }
                 }
               }
+              blocksRanCounter++
               break
             }
 

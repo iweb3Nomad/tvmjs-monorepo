@@ -14,6 +14,7 @@ import {
   type BatchDBOp,
   EthereumJSErrorWithoutCode,
   KeyEncoding,
+  Lock,
   type NestedUint8Array,
   TypeOutput,
   ValueEncoding,
@@ -147,6 +148,7 @@ export class CliqueConsensus implements Consensus {
   private _persistedSnapshots = new Map<string, CliqueSnapshot>()
   private readonly _sideSnapshots = new Map<string, CliqueSnapshot>()
   private _pendingDBOps?: Map<string, BatchDBOp<string>>
+  private readonly _updateLock = new Lock()
 
   DEBUG: boolean // Guard for debug logs
   constructor() {
@@ -163,17 +165,33 @@ export class CliqueConsensus implements Consensus {
    * Note: this method must be called before consensus checks are used or type errors will occur
    */
   async setup({ blockchain, lockContext }: ConsensusOptions): Promise<void> {
-    this._sideSnapshots.clear()
-    const previousBlockchain = this.blockchain
-    this.blockchain = blockchain
-    let prepared: Awaited<ReturnType<CliqueConsensus['_prepareConsensusUpdate']>> | undefined
-    try {
-      prepared = await this._prepareConsensusUpdate(() => this._restoreConsensus(lockContext))
-      if (prepared.dbOps.length > 0) await blockchain.db.batch(prepared.dbOps)
-    } catch (error) {
-      prepared?.rollback()
-      this.blockchain = previousBlockchain
-      throw error
+    // Acquire the blockchain lock before `_updateLock` so concurrent `setup()` and
+    // `putBlock()`/`delBlock()` always observe the same lock order (chain -> consensus).
+    const chainWithLock = blockchain as unknown as {
+      runWithLock?: <T>(action: () => Promise<T>, lockContext?: unknown) => Promise<T>
+      _lockState?: { owner?: symbol }
+    }
+    const runSetup = async () => {
+      const effectiveLockContext = chainWithLock._lockState?.owner ?? lockContext
+      this._sideSnapshots.clear()
+      const previousBlockchain = this.blockchain
+      this.blockchain = blockchain
+      let prepared: Awaited<ReturnType<CliqueConsensus['_prepareConsensusUpdate']>> | undefined
+      try {
+        prepared = await this._prepareConsensusUpdate(() =>
+          this._restoreConsensus(effectiveLockContext),
+        )
+        if (prepared.dbOps.length > 0) await blockchain.db.batch(prepared.dbOps)
+      } catch (error) {
+        prepared?.rollback()
+        this.blockchain = previousBlockchain
+        throw error
+      }
+    }
+    if (typeof chainWithLock.runWithLock === 'function') {
+      await chainWithLock.runWithLock(runSetup, lockContext)
+    } else {
+      await runSetup()
     }
   }
 
@@ -606,12 +624,7 @@ export class CliqueConsensus implements Consensus {
 
     for (let i = 1; i < limit; i++) {
       if (currentNumber <= BIGINT_0) break
-      let ancestorHeader: BlockHeader
-      try {
-        ancestorHeader = await this.blockchain!['_getHeader'](currentHash, currentNumber)
-      } catch {
-        break
-      }
+      const ancestorHeader = await this.blockchain!['_getHeader'](currentHash, currentNumber)
       if (cliqueSigner(ancestorHeader).equals(signer)) {
         return true
       }
@@ -910,16 +923,22 @@ export class CliqueConsensus implements Consensus {
   }
 
   private async _prepareConsensusUpdate(update: () => Promise<void>) {
-    const rollback = this._captureState()
-    this._pendingDBOps = new Map()
+    await this._updateLock.acquire()
     try {
-      await update()
-      return { dbOps: Array.from(this._pendingDBOps.values()), rollback }
-    } catch (error) {
-      rollback()
-      throw error
+      const rollback = this._captureState()
+      const pendingDBOps = new Map<string, BatchDBOp<string>>()
+      this._pendingDBOps = pendingDBOps
+      try {
+        await update()
+        return { dbOps: Array.from(pendingDBOps.values()), rollback }
+      } catch (error) {
+        rollback()
+        throw error
+      } finally {
+        this._pendingDBOps = undefined
+      }
     } finally {
-      this._pendingDBOps = undefined
+      this._updateLock.release()
     }
   }
 
