@@ -442,7 +442,12 @@ function decodeHexTransaction(
   try {
     rawData = deserializeTransaction(type, bytesToHex(rawPb.serializeBinary()).slice(2))
   } catch (error) {
-    if (type !== 'UnfreezeAssetContract') throw error
+    if (
+      type !== 'UnfreezeAssetContract' ||
+      contracts[0].getType() !== CONTRACT_TYPE.UnfreezeAssetContract
+    ) {
+      throw error
+    }
     const projected = protobufTransactionJSON(hex).raw_data
     if (typeof projected !== 'object' || projected === null) throw error
     rawData = projected as SignedTronTx['raw_data']
@@ -574,7 +579,7 @@ function signedTxBytes(tx: SignedTronTx, contractRet?: string): Uint8Array {
     serializeBinary: () => Uint8Array
   }
   for (const signature of tx.signature ?? []) {
-    pb.addSignature?.(hexToBytes(`0x${signature}`))
+    pb.addSignature?.(hexToBytes(`0x${normalizeSignature(signature)}`))
   }
   if (contractRet !== undefined) {
     const proto = (globalThis as unknown as { TronWebProto: { Transaction: TransactionProto } })
@@ -621,17 +626,22 @@ const PER_SIGN_LENGTH = 65
 const MAX_PER_SIGN_LENGTH = 68
 
 /**
- * The length screen every signature passes before the transaction is looked at
- * at all — ahead of the contract count, the addresses and the recovery itself.
+ * Use the same signature bytes for recovery, billing and stored transactions.
+ * java-tron accepts up to three trailing bytes after the 65-byte signature.
  */
-function validateSignatureLengths(tx: SignedTronTx): Record<string, unknown> | undefined {
-  for (const signature of tx.signature ?? []) {
-    const size = Math.floor(String(signature).replace(/^0x/i, '').length / 2)
-    if (size < PER_SIGN_LENGTH || size > MAX_PER_SIGN_LENGTH) {
-      return broadcastError('SIGERROR', `Signature size is ${size}`)
-    }
+function normalizeSignature(signature: string): string {
+  if (typeof signature !== 'string') {
+    reject('SIGERROR', 'Invalid signature format')
   }
-  return undefined
+  const hex = signature.replace(/^0x/i, '')
+  if (hex.length % 2 !== 0 || (hex.length > 0 && !/^[0-9a-fA-F]+$/.test(hex))) {
+    reject('SIGERROR', 'Invalid signature format')
+  }
+  const size = hex.length / 2
+  if (size < PER_SIGN_LENGTH || size > MAX_PER_SIGN_LENGTH) {
+    reject('SIGERROR', `Signature size is ${size}`)
+  }
+  return hex
 }
 
 /** the transaction must still be alive when the next slot opens */
@@ -794,10 +804,7 @@ function prepareTransaction(tx: SignedTronTx): void {
   // block, the receipt and the reply carry.
   tx.raw_data_hex = bytesToHex(transactionRawBytes(tx)).slice(2)
   tx.txID = transactionId(tx)
-  const badSignature = validateSignatureLengths(tx)
-  if (badSignature !== undefined) {
-    throw new BroadcastRejection(badSignature)
-  }
+  if (tx.signature !== undefined) tx.signature = tx.signature.map(normalizeSignature)
 }
 
 /** Signature and chain checks shared by admission and block-time revalidation. */

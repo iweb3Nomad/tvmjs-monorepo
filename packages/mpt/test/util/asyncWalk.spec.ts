@@ -14,6 +14,40 @@ import { trieTestData } from '../fixtures/trieTest.ts'
 
 import type { PrefixedHexString } from '@tvmjs/util'
 
+describe('inline and shared trie children', () => {
+  it.each(['', 'aaaa'])(
+    'visits every key with prefix %s, including identical inline leaves',
+    async (prefix) => {
+      const trie = new MerklePatriciaTrie()
+      const entries = [
+        [`0x${prefix}00`, '0x01'],
+        [`0x${prefix}10`, '0x01'],
+        [`0x${prefix}20`, '0x01'],
+        [`0x${prefix}30`, `0x${'02'.repeat(40)}`],
+      ] as [PrefixedHexString, PrefixedHexString][]
+      for (const [key, value] of entries) await trie.put(hexToBytes(key), hexToBytes(value))
+      const seen: number[][] = []
+      for await (const { node, currentKey } of trie.walkTrieIterable(trie.root())) {
+        if (node instanceof LeafMPTNode) seen.push([...currentKey, ...node.key()])
+      }
+      assert.deepEqual(
+        seen,
+        entries.map(([key]) => bytesToNibbles(hexToBytes(key))),
+      )
+      assert.deepEqual((await trie.getValueMap()).values, Object.fromEntries(entries))
+      const first = await trie.getValueMap(0n, 2)
+      assert.deepEqual(first.values, Object.fromEntries(entries.slice(0, 2)))
+      const second = await trie.getValueMap(BigInt(first.nextKey!), 2)
+      assert.deepEqual(second.values, Object.fromEntries(entries.slice(2)))
+      let leaves = 0
+      await trie.walkAllNodes(async (node) => {
+        if (node instanceof LeafMPTNode) leaves++
+      })
+      assert.strictEqual(leaves, entries.length)
+    },
+  )
+})
+
 describe('walk the tries from official tests', async () => {
   const testNames = Object.keys(trieTestData.tests) as (keyof typeof trieTestData.tests)[]
 

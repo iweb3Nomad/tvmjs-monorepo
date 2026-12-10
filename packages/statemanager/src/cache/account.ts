@@ -77,11 +77,14 @@ export class AccountCache extends Cache {
    * Puts account to cache under its address.
    * @param address - Address of account
    * @param account - Account or undefined if account doesn't exist in the trie
+   * @param couldBePartialAccount - Whether to serialize a partial account
+   * @param dirty - Whether this is a pending write rather than a database read
    */
   put(
     address: Address,
     account: Account | undefined,
     couldBePartialAccount: boolean = false,
+    dirty = true,
   ): void {
     // Using deprecated bytesToUnprefixedHex for performance: used as Map keys for cache lookups.
     const addressHex = bytesToUnprefixedHex(address.bytes)
@@ -94,7 +97,7 @@ export class AccountCache extends Cache {
           : undefined,
     }
     this._saveCachePreState(addressHex)
-    this._setDirty(addressHex, true)
+    if (dirty) this._setDirty(addressHex, true)
 
     if (this.DEBUG) {
       this._debug(`Put account ${addressHex}`)

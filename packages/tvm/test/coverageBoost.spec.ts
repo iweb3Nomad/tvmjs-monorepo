@@ -475,7 +475,7 @@ describe('TVM Coverage Boost Suite', () => {
       // Mock bn254 add error
       const origAdd = tvm['_bn254'].add
       tvm['_bn254'].add = () => {
-        throw new Error('mock bn add error')
+        throw new TVMError(TVMError.errorMessages.BN254_POINT_NOT_ON_CURVE)
       }
       const addErr = precompile06({
         data: new Uint8Array(128),
@@ -490,7 +490,7 @@ describe('TVM Coverage Boost Suite', () => {
       // Mock bn254 mul error
       const origMul = tvm['_bn254'].mul
       tvm['_bn254'].mul = () => {
-        throw new Error('mock bn mul error')
+        throw new TVMError(TVMError.errorMessages.BN254_POINT_NOT_ON_CURVE)
       }
       const mulErr = precompile07({
         data: new Uint8Array(128),
@@ -505,7 +505,7 @@ describe('TVM Coverage Boost Suite', () => {
       // Mock bn254 pairing error
       const origPair = tvm['_bn254'].pairing
       tvm['_bn254'].pairing = () => {
-        throw new Error('mock bn pairing error')
+        throw new TVMError(TVMError.errorMessages.BN254_POINT_NOT_ON_CURVE)
       }
       const pairErr = precompile08({
         data: new Uint8Array(192),

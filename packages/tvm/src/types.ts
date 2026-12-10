@@ -461,6 +461,8 @@ export type TVMBLSInterface = {
 /**
  * High level wrapper for BN254 (alt_BN128) libraries
  * used for the BN254 (alt_BN128) EC precompiles
+ * Invalid curve inputs must throw TVMError or return an invalid-length result.
+ * Other exceptions are treated as host failures and abort the execution.
  */
 export type TVMBN254Interface = {
   add: (input: Uint8Array) => Uint8Array

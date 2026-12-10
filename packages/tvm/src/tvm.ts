@@ -716,6 +716,7 @@ export class TVM implements TVMInterface {
       await this._addToBalance(toAccount, message as MessageWithTo)
       await this._addToTokenBalance(toAccount, message as MessageWithTo)
     } catch (e: any) {
+      if (!(e instanceof TVMError)) throw e
       errorMessage = e
     }
 

@@ -84,7 +84,11 @@ export class SimpleStateManager implements StateManagerInterface {
   }
 
   async putAccount(address: Address, account?: Account | undefined): Promise<void> {
-    const tokenIds = account === undefined ? [] : Object.keys(account.asset).map(tokenIdFromKey)
+    if (account === undefined) {
+      await this.deleteAccount(address)
+      return
+    }
+    const tokenIds = Object.keys(account.asset).map(tokenIdFromKey)
     this.topAccountStack().set(address.toString(), account)
     // Account assets seed the local registry. A known token remains registered
     // when its balance is spent or its holder is deleted, unless the write reverts.
@@ -143,17 +147,25 @@ export class SimpleStateManager implements StateManagerInterface {
     this.checkpointSync()
   }
   async commit(): Promise<void> {
+    if (this.checkpointDepth === 0) {
+      throw EthereumJSErrorWithoutCode('trying to commit when not checkpointed')
+    }
     this.accountStack.splice(-2, 1)
     this.codeStack.splice(-2, 1)
     this.storageStack.splice(-2, 1)
     this.tokenIdStack.splice(-2, 1)
+    if (this.checkpointDepth === 0) this.originalStorageCache.clear()
   }
 
   async revert(): Promise<void> {
+    if (this.checkpointDepth === 0) {
+      throw EthereumJSErrorWithoutCode('trying to revert when not checkpointed')
+    }
     this.accountStack.pop()
     this.codeStack.pop()
     this.storageStack.pop()
     this.tokenIdStack.pop()
+    if (this.checkpointDepth === 0) this.originalStorageCache.clear()
   }
 
   async flush(): Promise<void> {}

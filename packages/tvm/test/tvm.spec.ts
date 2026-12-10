@@ -17,6 +17,56 @@ import { Message, TVMError, createTVM, paramsTVM } from '../src/index.ts'
 // has been side introduced along another PR. We should add basic initialization
 // tests for options and the like.
 describe('initialization', () => {
+  it.each([false, true])(
+    'fully reverts a CREATE recipient host failure (token=%s)',
+    async (token) => {
+      const tvm = await createTVM()
+      const caller = new Address(new Uint8Array(20).fill(1))
+      const rootTransactionId = new Uint8Array(32).fill(2)
+      const recipient = new Address(generateTronContractAddress(rootTransactionId, caller.bytes))
+      const sender = new Account(0n, 100n)
+      sender.asset = { '1000001': 100n }
+      await tvm.stateManager.putAccount(caller, sender)
+      const failure = new Error('CREATE recipient write failed')
+      const put = tvm.stateManager.putAccount.bind(tvm.stateManager)
+      const spy = vi
+        .spyOn(tvm.stateManager, 'putAccount')
+        .mockImplementation(async (address, account) => {
+          await put(address, account)
+          if (
+            address.equals(recipient) &&
+            (token ? account?.getTokenBalance(1000001n) : account?.balance) === 1n
+          ) {
+            throw failure
+          }
+        })
+      const call = {
+        caller,
+        rootTransactionId,
+        data: hexToBytes('0x00'),
+        gasLimit: 100000n,
+        value: token ? 0n : 1n,
+        tokenId: token ? 1000001n : 0n,
+        tokenValue: token ? 1n : 0n,
+      }
+      try {
+        await expect(tvm.runCall(call)).rejects.toBe(failure)
+      } finally {
+        spy.mockRestore()
+      }
+      const restored = (await tvm.stateManager.getAccount(caller))!
+      assert.strictEqual(restored.balance, 100n)
+      assert.strictEqual(restored.nonce, 0n)
+      assert.strictEqual(restored.getTokenBalance(1000001n), 100n)
+      assert.isUndefined(await tvm.stateManager.getAccount(recipient))
+      assert.strictEqual(tvm.journal.checkpointDepth, 0)
+      assert.strictEqual(tvm.stateManager.checkpointDepth, 0)
+      const retry = await tvm.runCall(call)
+      assert.isUndefined(retry.execResult.exceptionError)
+      assert.strictEqual((await tvm.stateManager.getAccount(caller))?.nonce, 1n)
+    },
+  )
+
   it.each([
     ['sender', false],
     ['recipient', false],

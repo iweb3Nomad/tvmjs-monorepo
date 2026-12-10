@@ -179,7 +179,7 @@ export class MerkleStateManager implements StateManagerInterface {
     if (this.DEBUG) {
       this._debug(`Get account ${address} from DB (${account ? 'exists' : 'non-existent'})`)
     }
-    this._caches?.account?.put(address, account)
+    this._caches?.account?.put(address, account, false, false)
     if (account !== undefined) {
       this._registerAccountTokens(account)
     }

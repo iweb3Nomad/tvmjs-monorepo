@@ -26,6 +26,7 @@ const TVMErrorMessage = {
   BLS_12_381_INPUT_EMPTY: 'input is empty',
   BLS_12_381_FP_NOT_IN_FIELD: 'fp point not in field',
   BN254_FP_NOT_IN_FIELD: 'fp point not in field',
+  BN254_POINT_NOT_ON_CURVE: 'point not on curve',
   CAN_NOT_TRANSFER_TRX_YOURSELF: 'transfer trx failed: Cannot transfer TRX to yourself.',
   CAN_NOT_TRANSFER_ASSET_YOURSELF: 'transfer trc10 failed: Cannot transfer asset to yourself.',
   INVALID_TOKENID: 'invalid token id',

@@ -7,7 +7,7 @@ import { createLegacyTx } from '@tvmjs/tx'
 import { Account, Address, MapDB } from '@tvmjs/util'
 import { assert, describe, expect, it, vi } from 'vitest'
 
-import { buildBlock, createVM, runTx } from '../../src/index.ts'
+import { buildBlock, createVM, runBlock, runTx } from '../../src/index.ts'
 
 class FailingDB extends MapDB<string, string | Uint8Array> {
   failNext = false
@@ -46,6 +46,59 @@ async function fixture() {
 }
 
 describe('checkpoint consumption on persistence failure', () => {
+  it('reverts the block checkpoint after a real DB failure and accepts a retry', async () => {
+    const { vm, state, trie, db, common, root, tx } = await fixture()
+    const block = createBlock({ header: { gasLimit: 1000000n }, transactions: [tx()] }, { common })
+    const options = { block, generate: true, skipBlockValidation: true }
+    db.failNext = true
+    await expect(runBlock(vm, options)).rejects.toThrow('injected batch failure')
+    assert.strictEqual(vm.tvm.journal.checkpointDepth, 0)
+    assert.strictEqual(state.checkpointDepth, 0)
+    assert.strictEqual(trie.database().checkpoints.length, 0)
+    assert.deepEqual(await state.getStateRoot(), root)
+    assert.isUndefined(await state.getAccount(recipient))
+    await runBlock(vm, options)
+    assert.strictEqual((await state.getAccount(recipient))?.balance, 7n)
+    assert.strictEqual((await state.getAccount(SIGNER_A.address))?.nonce, 1n)
+  })
+
+  it.each([false, true])(
+    'preserves an enclosing checkpoint after block commit rejects (consumed=%s)',
+    async (consumed) => {
+      const { vm, state, trie, common, root, tx } = await fixture()
+      await vm.tvm.journal.checkpoint()
+      const commit = state.commit.bind(state)
+      const failure = new Error('block commit failed')
+      const spy = vi.spyOn(state, 'commit').mockImplementation(async () => {
+        if (state.checkpointDepth === 2) {
+          if (consumed) await commit()
+          throw failure
+        }
+        await commit()
+      })
+      try {
+        await expect(
+          runBlock(vm, {
+            block: createBlock(
+              { header: { gasLimit: 1000000n }, transactions: [tx()] },
+              { common },
+            ),
+            generate: true,
+            skipBlockValidation: true,
+          }),
+        ).rejects.toBe(failure)
+      } finally {
+        spy.mockRestore()
+      }
+      assert.strictEqual(vm.tvm.journal.checkpointDepth, 1)
+      assert.strictEqual(state.checkpointDepth, 1)
+      assert.strictEqual(trie.database().checkpoints.length, 1)
+      assert.strictEqual((await state.getAccount(SIGNER_A.address))?.nonce, consumed ? 1n : 0n)
+      await vm.tvm.journal.revert()
+      assert.deepEqual(await state.getStateRoot(), root)
+    },
+  )
+
   it('rolls back a failed DB batch and persists subsequent successful transactions', async () => {
     const { vm, state, trie, db, root, tx } = await fixture()
     db.failNext = true
