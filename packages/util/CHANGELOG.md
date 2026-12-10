@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/)
 
 ## 1.3.0
 
+- Copy address bytes into standalone `Uint8Array` instances inside `createDefaultTronPermissions()`.
 - Accept exact int64 `number | bigint` permission thresholds and key weights, preserving the RLP layout and safe-value bytes. Decode safe values as numbers and larger values as bigints; reject unsafe numbers and out-of-range values during serialization. Add `createDefaultTronPermissions()` and `DEFAULT_TRON_ACTIVE_OPERATIONS` for consistent normal-account defaults.
 
 ## 1.2.0
