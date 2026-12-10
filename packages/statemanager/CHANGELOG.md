@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/)
 
 ## 1.3.0
 
+- Keep read-only account, code and storage cache fills clean across `MerkleStateManager` and `StatefulBinaryTreeStateManager`, preserve cache pre-state on `clear()` inside open checkpoints, reject `StatefulBinaryTreeStateManager.setStateRoot()` while checkpoints are open, clear `originalStorageCache` across state root transitions, snapshots, `adoptState()` and outermost checkpoint boundaries, and fix `SimpleStateManager` lifecycle checks.
+- Invalidate stale cached bytecode when `putAccount()` changes `codeHash`, skip recording `_diffCache[0]` entries outside open checkpoints so long-lived caches stay bounded by LRU limits, fix `StatefulBinaryTreeStateManager.getCodeSize()` on missing accounts and write code to the tree before caching it, clear account code and storage caches on `putAccount(address, undefined)`, and reject `RPCStateManager.commit()`/`revert()` without an active checkpoint.
 - Expose the Merkle checkpoint depth and isolate storage tries from account-trie pruning and root persistence, preserving rollback nodes without persisting storage roots as world roots.
 - Clear token-registry checkpoint snapshots when an outer commit consumes its checkpoint, and use the pre-checkpoint snapshot when shallow-copying an open checkpoint.
 - Keep copied TRC-10 registrations consistent with accounts at the copied trie root, including writes made before a flush.

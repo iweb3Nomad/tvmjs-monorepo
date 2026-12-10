@@ -282,7 +282,8 @@ export class RPCStateManager implements StateManagerInterface {
     if (account !== undefined) {
       this._caches.account!.put(address, account)
     } else {
-      this._caches.account!.del(address)
+      this._caches.deleteAccount(address)
+      this._clearedStorageStack[this._clearedStorageStack.length - 1].add(address.toString())
     }
     const registry = this._tokenIdStack[this._tokenIdStack.length - 1]
     for (const tokenId of tokenIds) registry.add(tokenId)
@@ -359,9 +360,13 @@ export class RPCStateManager implements StateManagerInterface {
    * Account, code and storage caches advance to the same checkpoint.
    */
   async commit(): Promise<void> {
+    if (this.checkpointDepth === 0) {
+      throw EthereumJSErrorWithoutCode('Attempted to commit when not checkpointed')
+    }
     this._caches.commit()
     this._tokenIdStack.splice(-2, 1)
     this._clearedStorageStack.splice(-2, 1)
+    if (this.checkpointDepth === 0) this.originalStorageCache.clear()
   }
 
   /**
@@ -371,10 +376,14 @@ export class RPCStateManager implements StateManagerInterface {
    * Partial implementation , called from the subclass.
    */
   async revert(): Promise<void> {
+    if (this.checkpointDepth === 0) {
+      throw EthereumJSErrorWithoutCode('Attempted to revert when not checkpointed')
+    }
     this._cacheGeneration++
     this._caches.revert()
     this._tokenIdStack.pop()
     this._clearedStorageStack.pop()
+    if (this.checkpointDepth === 0) this.originalStorageCache.clear()
   }
 
   async flush(): Promise<void> {

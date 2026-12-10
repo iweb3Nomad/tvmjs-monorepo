@@ -6,6 +6,7 @@ import {
   Account,
   BIGINT_0,
   EthereumJSErrorWithoutCode,
+  KECCAK256_NULL,
   bigIntToUnpaddedBytes,
   bytesToBigInt,
   bytesToHex,
@@ -263,7 +264,18 @@ export class MerkleStateManager implements StateManagerInterface {
       delete this._storageTries[storageTrieKey]
       this._caches?.storage?.clearStorage(address)
     }
-    if (account === undefined) this._caches?.code?.del(address)
+    if (account === undefined) {
+      this._caches?.code?.del(address)
+    } else if (this._caches?.code !== undefined) {
+      const cachedCode = this._caches.code.peek(address)
+      if (cachedCode !== undefined) {
+        const cachedCodeHash =
+          cachedCode.code !== undefined ? this.keccakFunction(cachedCode.code) : KECCAK256_NULL
+        if (!equalsBytes(cachedCodeHash, account.codeHash)) {
+          this._caches.code.invalidate(address)
+        }
+      }
+    }
 
     // Only publish token registrations after the account write itself has
     // succeeded. A failed serialization/trie/cache write must not leave a
@@ -323,9 +335,12 @@ export class MerkleStateManager implements StateManagerInterface {
     }
 
     if ((await this.getAccount(address)) === undefined) {
-      await this.putAccount(address, new Account())
+      const account = new Account()
+      account.codeHash = codeHash
+      await this.putAccount(address, account)
+    } else {
+      await this.modifyAccountFields(address, { codeHash })
     }
-    await this.modifyAccountFields(address, { codeHash })
   }
 
   /**
@@ -456,7 +471,7 @@ export class MerkleStateManager implements StateManagerInterface {
     }
     const trie = this._getStorageTrie(address, account)
     const value = await trie.get(key)
-    this._caches?.storage?.put(address, key, value ?? hexToBytes('0x80'))
+    this._caches?.storage?.put(address, key, value ?? hexToBytes('0x80'), false)
     const decoded = RLP.decode(value ?? new Uint8Array(0)) as Uint8Array
     return decoded
   }
@@ -633,9 +648,9 @@ export class MerkleStateManager implements StateManagerInterface {
     this._tokenIdsIsComplete = this._tokenIdsIsCompleteStack.pop() ?? this._tokenIdsIsComplete
 
     if (this._checkpointCount === 0) {
+      this.originalStorageCache.clear()
       this._preCheckpointTokenIdsCache = undefined
       await this.flush()
-      this.originalStorageCache.clear()
     }
   }
 
@@ -662,9 +677,12 @@ export class MerkleStateManager implements StateManagerInterface {
 
       // update code root of associated account
       if ((await this.getAccount(addr)) === undefined) {
-        await this.putAccount(addr, new Account())
+        const account = new Account()
+        account.codeHash = codeHash
+        await this.putAccount(addr, account)
+      } else {
+        await this.modifyAccountFields(addr, { codeHash })
       }
-      await this.modifyAccountFields(addr, { codeHash })
     }
     this._caches?.code?.markFlushed(codeItems)
     const storageItems = this._caches?.storage?.pendingWrites() ?? []
@@ -773,7 +791,10 @@ export class MerkleStateManager implements StateManagerInterface {
     }
 
     if (equalsBytes(stateRoot, this._trie.root())) {
-      if (clearCache) this._caches?.clear()
+      if (clearCache) {
+        this._caches?.clear()
+        this.originalStorageCache.clear()
+      }
       return
     }
 
@@ -796,6 +817,7 @@ export class MerkleStateManager implements StateManagerInterface {
   ) {
     this._trie.root(root.slice())
     if (clearCache) this._caches?.clear()
+    this.originalStorageCache.clear()
     this._storageTries = {}
     this._tokenIds = tokenIds
     this._invalidateTokenRegistryEncoding()
@@ -1224,6 +1246,7 @@ export class MerkleStateManager implements StateManagerInterface {
    */
   clearCaches() {
     this._caches?.clear()
+    this.originalStorageCache.clear()
   }
 
   /**

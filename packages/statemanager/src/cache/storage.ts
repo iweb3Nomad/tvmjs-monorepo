@@ -76,6 +76,7 @@ export class StorageCache extends Cache {
   }
 
   _saveCachePreState(addressHex: string, keyHex: string) {
+    if (this._checkpoints === 0) return
     const addressStoragePreState = this._diffCache[this._checkpoints].get(addressHex)
     const diffStorageMap: DiffStorageCacheMap = addressStoragePreState ?? new Map()
 
@@ -252,6 +253,7 @@ export class StorageCache extends Cache {
       this._debug(`Commit to checkpoint ${this._checkpoints}`)
     }
     const higherHeightDiffMap = this._diffCache.pop()!
+    if (this._checkpoints === 0) return
     const lowerHeightDiffMap = this._diffCache[this._checkpoints]
 
     // Go through diffMap from the pre-commit checkpoint height.
@@ -322,6 +324,21 @@ export class StorageCache extends Cache {
    * Clears cache.
    */
   clear(): void {
+    if (this._checkpoints > 0) {
+      const entries = this._lruCache
+        ? [...this._lruCache.entries()]
+        : Array.from(this._orderedMapCache!)
+      for (const [addressHex, storageMap] of entries) {
+        for (const keyHex of storageMap.keys()) {
+          this._saveCachePreState(addressHex, keyHex)
+        }
+      }
+      for (const [addressHex, storageMap] of this._evicted.entries()) {
+        for (const keyHex of storageMap.keys()) {
+          this._saveCachePreState(addressHex, keyHex)
+        }
+      }
+    }
     this._clearDirty()
     this._evicted.clear()
     if (this.DEBUG) {
@@ -331,6 +348,9 @@ export class StorageCache extends Cache {
       this._lruCache!.clear()
     } else {
       this._orderedMapCache!.clear()
+    }
+    if (this._checkpoints === 0) {
+      this._diffCache[0].clear()
     }
   }
 

@@ -67,6 +67,7 @@ export class AccountCache extends Cache {
   }
 
   _saveCachePreState(cacheKeyHex: string) {
+    if (this._checkpoints === 0) return
     const diffMap = this._diffCache[this._checkpoints]
     if (!diffMap.has(cacheKeyHex)) {
       diffMap.set(cacheKeyHex, this._getElement(cacheKeyHex))
@@ -215,6 +216,7 @@ export class AccountCache extends Cache {
       this._debug(`Commit to checkpoint ${this._checkpoints}`)
     }
     const diffMap = this._diffCache.pop()!
+    if (this._checkpoints === 0) return
     for (const entry of diffMap.entries()) {
       const addressHex = entry[0]
       const oldEntry = this._diffCache[this._checkpoints].has(addressHex)
@@ -272,6 +274,13 @@ export class AccountCache extends Cache {
    * Clears cache.
    */
   clear(): void {
+    if (this._checkpoints > 0) {
+      const keys = this._lruCache
+        ? [...this._lruCache.keys()]
+        : Array.from(this._orderedMapCache!, ([key]) => key)
+      for (const key of keys) this._saveCachePreState(key)
+      for (const key of this._evicted.keys()) this._saveCachePreState(key)
+    }
     this._clearDirty()
     this._evicted.clear()
     if (this.DEBUG) {
@@ -281,6 +290,9 @@ export class AccountCache extends Cache {
       this._lruCache!.clear()
     } else {
       this._orderedMapCache!.clear()
+    }
+    if (this._checkpoints === 0) {
+      this._diffCache[0].clear()
     }
   }
 }
