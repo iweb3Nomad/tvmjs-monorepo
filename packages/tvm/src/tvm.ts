@@ -186,6 +186,8 @@ export class TVM implements TVMInterface {
 
   public readonly common: Common
   public readonly events: EventEmitter<TVMEvent>
+  /** When false, `step` events skip copy-on-write memory snapshotting and return empty memory. */
+  public captureStepMemory = true
 
   public stateManager: StateManagerInterface
   public blockchain: TVMMockBlockchainInterface

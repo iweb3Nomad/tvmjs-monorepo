@@ -208,4 +208,71 @@ describe('checkpoint consumption on persistence failure', () => {
       assert.deepEqual(await state.getStateRoot(), root)
     })
   }
+
+  it('marks BlockBuilder failed and clears checkpointed when revert throws after consuming its checkpoint', async () => {
+    const { vm, state, common, root, tx } = await fixture()
+    await vm.tvm.journal.checkpoint()
+    const builder = await buildBlock(vm, {
+      parentBlock: createBlock({ header: { gasLimit: 50000n } }, { common }),
+      blockOpts: { putBlockIntoBlockchain: false },
+    })
+    await builder.addTransaction(tx())
+    const realRevert = state.revert.bind(state)
+    vi.spyOn(state, 'revert').mockImplementationOnce(async () => {
+      await realRevert()
+      throw new Error('post-pop flush error')
+    })
+    await expect(builder.revert()).rejects.toThrow('post-pop flush error')
+    assert.strictEqual(builder.getStatus().status, 'failed')
+    assert.strictEqual(vm.tvm.journal.checkpointDepth, 1)
+    assert.strictEqual(state.checkpointDepth, 1)
+    await expect(builder.revert()).rejects.toThrow('Block finalization failed')
+    // Enclosing caller checkpoint remains intact.
+    assert.strictEqual(vm.tvm.journal.checkpointDepth, 1)
+    await vm.tvm.journal.revert()
+    assert.deepEqual(await state.getStateRoot(), root)
+  })
+
+  it('unwinds multiple leaked inner checkpoints in runTx and cleans up reporting state on checkpoint failure', async () => {
+    const { vm, state, root, tx } = await fixture()
+
+    // Failing journal.checkpoint() must still clear reportAccessList / reportPreimages.
+    vi.spyOn(vm.tvm.journal, 'checkpoint').mockRejectedValueOnce(new Error('checkpoint boom'))
+    await expect(
+      runTx(vm, { tx: tx(), reportAccessList: true, reportPreimages: true }),
+    ).rejects.toThrow('checkpoint boom')
+    assert.isUndefined(vm.tvm.journal.accessList)
+    assert.isUndefined(vm.tvm.journal.preimages)
+    assert.strictEqual(vm.tvm.journal.checkpointDepth, 0)
+
+    // Multiple leaked inner checkpoints opened before an error are all unwound by runTx.
+    vi.spyOn(vm.tvm, 'runCall').mockImplementationOnce(async () => {
+      await vm.tvm.journal.checkpoint()
+      throw new Error('leaked inner checkpoint error')
+    })
+    await expect(runTx(vm, { tx: tx() })).rejects.toThrow('leaked inner checkpoint error')
+    assert.strictEqual(vm.tvm.journal.checkpointDepth, 0)
+    assert.strictEqual(state.checkpointDepth, 0)
+    assert.deepEqual(await state.getStateRoot(), root)
+  })
+
+  it('unwinds multiple leaked inner checkpoints in runBlock', async () => {
+    const { vm, state, common, root, tx } = await fixture()
+    const block = createBlock({ header: { gasLimit: 50000n }, transactions: [tx()] }, { common })
+    const realCommit = vm.tvm.journal.commit.bind(vm.tvm.journal)
+    let commits = 0
+    vi.spyOn(vm.tvm.journal, 'commit').mockImplementation(async () => {
+      if (++commits === 2) {
+        await vm.tvm.journal.checkpoint()
+        throw new Error('block leaked checkpoint error')
+      }
+      await realCommit()
+    })
+    await expect(
+      runBlock(vm, { block, skipBlockValidation: true, generate: true }),
+    ).rejects.toThrow('block leaked checkpoint error')
+    assert.strictEqual(vm.tvm.journal.checkpointDepth, 0)
+    assert.strictEqual(state.checkpointDepth, 0)
+    assert.deepEqual(await state.getStateRoot(), root)
+  })
 })

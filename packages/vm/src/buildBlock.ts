@@ -290,8 +290,21 @@ export class BlockBuilder {
   async revert() {
     this.checkFinalizationStatus()
     if (this.checkpointed) {
-      await this.vm.tvm.journal.revert()
-      this.checkpointed = false
+      const depth = this.vm.tvm.journal.checkpointDepth
+      let failed = false
+      try {
+        await this.vm.tvm.journal.revert()
+      } catch (error) {
+        failed = true
+        throw error
+      } finally {
+        if (this.vm.tvm.journal.checkpointDepth < depth) {
+          this.checkpointed = false
+          if (failed) {
+            this.blockStatus = { status: BuildStatus.Failed }
+          }
+        }
+      }
     }
     this.blockStatus = { status: BuildStatus.Reverted }
   }
@@ -363,7 +376,9 @@ export class BlockBuilder {
         blockLevelAccessList?.revert(false)
         this.blockStatus = { status: BuildStatus.Failed }
         if (!committing) {
-          if (checkpointOpen) await journal.revert()
+          if (checkpointOpen) {
+            while (journal.checkpointDepth > checkpointDepth) await journal.revert()
+          }
           this.blockStatus = { status: BuildStatus.Pending }
         } else {
           // Only discard layers owned by this builder. A failed final commit

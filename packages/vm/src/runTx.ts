@@ -260,23 +260,22 @@ export async function runTx(vm: VM, opts: RunTxOpts): Promise<RunTxResult> {
   // Start with clean transaction bookkeeping, preserving existing TRON accounts.
   await vm.tvm.journal.cleanup()
 
-  if (opts.reportAccessList === true) {
-    vm.tvm.journal.startReportingAccessList()
-  }
-
-  if (opts.reportPreimages === true) {
-    vm.tvm.journal.startReportingPreimages!()
-  }
-
   const checkpointDepth = vm.tvm.journal.checkpointDepth
-  await vm.tvm.journal.checkpoint()
-  if (vm.DEBUG) {
-    debug('-'.repeat(100))
-    debug(`tx checkpoint`)
-  }
-
   let profiling = false
   try {
+    if (opts.reportAccessList === true) {
+      vm.tvm.journal.startReportingAccessList()
+    }
+
+    if (opts.reportPreimages === true) {
+      vm.tvm.journal.startReportingPreimages!()
+    }
+
+    await vm.tvm.journal.checkpoint()
+    if (vm.DEBUG) {
+      debug('-'.repeat(100))
+      debug(`tx checkpoint`)
+    }
     // Typed transaction specific setup tasks
     if (opts.tx.supports(Capability.EIP2718TypedTransaction) && vm.common.isActivatedEIP(2718)) {
       // Is it an Access List transaction?
@@ -331,7 +330,7 @@ export async function runTx(vm: VM, opts: RunTxOpts): Promise<RunTxResult> {
     }
     return result
   } catch (error) {
-    if (vm.tvm.journal.checkpointDepth > checkpointDepth) await vm.tvm.journal.revert()
+    while (vm.tvm.journal.checkpointDepth > checkpointDepth) await vm.tvm.journal.revert()
     throw error
   } finally {
     await vm.tvm.journal.cleanup()

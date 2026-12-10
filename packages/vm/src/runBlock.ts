@@ -278,8 +278,9 @@ export async function runBlock(vm: VM, opts: RunBlockOpts): Promise<RunBlockResu
     }
     await vm.tvm.journal.commit()
   } catch (err) {
-    // A failed commit may already have consumed this block's checkpoint.
-    if (vm.tvm.journal.checkpointDepth > checkpointDepth) {
+    // A failed commit may already have consumed this block's checkpoint, while a
+    // failed inner revert can leave nested layers open above checkpointDepth.
+    while (vm.tvm.journal.checkpointDepth > checkpointDepth) {
       await vm.tvm.journal.revert()
     }
     if (vm.DEBUG) {

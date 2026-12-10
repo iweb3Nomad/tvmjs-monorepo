@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/)
 
 ## 1.2.1
 
+- Synchronize `BlockBuilder.revert()` state when a revert throws after consuming its checkpoint, unwind all leaked inner checkpoints in `runBlock()`, `runTx()` and `buildBlock()`, and clean up reporting flags when `runTx()` fails to open its checkpoint.
 - Clean up rejected typed transactions and propagate transaction commit errors without reverting an enclosing block checkpoint.
 - Use journal checkpoint depth in `runTx()` and `buildBlock()` recovery so failures roll back only checkpoint layers owned by the current operation, including when a commit already consumed a layer.
 

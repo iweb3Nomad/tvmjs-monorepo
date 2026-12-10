@@ -569,6 +569,14 @@ export class Interpreter {
       )
     }
 
+    // Capture a copy-on-write snapshot accessor only when step memory capture is enabled.
+    // Subsequent writes detach Memory._store, so even deferred reads of `step.memory` after
+    // execution finishes observe the exact memory at this step without eager per-step copies.
+    const getMemory =
+      this._tvm.captureStepMemory && this._tvm.events.listenerCount('step') > 0
+        ? this._runState.memory.snapshot(Number(memorySize) * 32)
+        : () => new Uint8Array(0)
+
     // Create event object for step
     const eventObj: InterpreterStep = {
       pc: this._runState.programCounter,
@@ -585,7 +593,9 @@ export class Interpreter {
       depth: this._env.depth,
       address: this._env.address,
       account: this._env.contract,
-      memory: this._runState.memory._store.subarray(0, Number(memorySize) * 32),
+      get memory(): Uint8Array {
+        return getMemory()
+      },
       memoryWordCount: memorySize,
       codeAddress: this._env.codeAddress,
       stateManager: this._runState.stateManager,

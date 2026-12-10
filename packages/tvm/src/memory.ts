@@ -17,6 +17,7 @@ const CONTAINER_SIZE = 8192
  */
 export class Memory {
   _store: Uint8Array
+  private _cow = false
 
   constructor() {
     this._store = new Uint8Array(CONTAINER_SIZE)
@@ -27,6 +28,9 @@ export class Memory {
    * memory to word-size.
    */
   extend(offset: number, size: number) {
+    if (offset < 0 || size < 0) {
+      throw EthereumJSErrorWithoutCode('Invalid memory offset or size')
+    }
     if (size === 0) {
       return
     }
@@ -36,6 +40,7 @@ export class Memory {
     if (sizeDiff > 0) {
       const expandBy = Math.ceil(sizeDiff / CONTAINER_SIZE) * CONTAINER_SIZE
       this._store = concatBytes(this._store, new Uint8Array(expandBy))
+      this._cow = false
     }
   }
 
@@ -46,6 +51,9 @@ export class Memory {
    * @param value - Value
    */
   write(offset: number, size: number, value: Uint8Array) {
+    if (offset < 0 || size < 0) {
+      throw EthereumJSErrorWithoutCode('Invalid memory offset or size')
+    }
     if (size === 0) {
       return
     }
@@ -55,6 +63,11 @@ export class Memory {
     if (value.length !== size) throw EthereumJSErrorWithoutCode('Invalid value size')
     if (offset + size > this._store.length)
       throw EthereumJSErrorWithoutCode('Value exceeds memory capacity')
+
+    if (this._cow) {
+      this._store = this._store.slice()
+      this._cow = false
+    }
 
     this._store.set(value, offset)
   }
@@ -67,6 +80,9 @@ export class Memory {
    * @param avoidCopy - Avoid memory copy if possible for performance reasons (optional)
    */
   read(offset: number, size: number, avoidCopy?: boolean): Uint8Array<ArrayBuffer> {
+    if (offset < 0 || size < 0) {
+      throw EthereumJSErrorWithoutCode('Invalid memory offset or size')
+    }
     this.extend(offset, size)
 
     const loaded = this._store.subarray(offset, offset + size) as Uint8Array<ArrayBuffer>
@@ -87,6 +103,9 @@ export class Memory {
    * @param size - How many bytes to read
    */
   peek(offset: number, size: number): Uint8Array {
+    if (offset < 0 || size < 0) {
+      throw EthereumJSErrorWithoutCode('Invalid memory offset or size')
+    }
     if (size === 0) {
       return new Uint8Array(0)
     }
@@ -98,5 +117,34 @@ export class Memory {
     const result = new Uint8Array(size)
     result.set(this._store.subarray(offset, offset + available))
     return result
+  }
+
+  /**
+   * Captures a copy-on-write snapshot accessor for bytes `[0, size)` without copying `_store`
+   * unless a later write mutates memory or the caller materializes the snapshot.
+   */
+  snapshot(size: number): () => Uint8Array {
+    if (size < 0) {
+      throw EthereumJSErrorWithoutCode('Invalid memory offset or size')
+    }
+    if (size === 0) {
+      return () => new Uint8Array(0)
+    }
+    let store: Uint8Array | undefined = this._store
+    this._cow = true
+    let materialized: Uint8Array | undefined
+    return () => {
+      if (materialized === undefined) {
+        const current = store!
+        store = undefined
+        if (size <= current.length) {
+          materialized = current.slice(0, size)
+        } else {
+          materialized = new Uint8Array(size)
+          materialized.set(current)
+        }
+      }
+      return materialized
+    }
   }
 }

@@ -234,6 +234,8 @@ export interface TVMInterface {
   runCall(opts: TVMRunCallOpts): Promise<TVMResult>
   runCode(opts: TVMRunCodeOpts): Promise<ExecResult>
   events?: EventEmitter<TVMEvent>
+  /** When false, `step` events skip copy-on-write memory snapshotting and return empty memory. */
+  captureStepMemory?: boolean
   binaryTreeAccessWitness?: BinaryTreeAccessWitness
   systemBinaryTreeAccessWitness?: BinaryTreeAccessWitness
   blockLevelAccessList?: BlockLevelAccessList

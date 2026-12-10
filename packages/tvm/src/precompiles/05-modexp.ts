@@ -57,15 +57,34 @@ function getAdjustedExponentLength(
   return adjusted > 0n ? adjusted : 1n
 }
 
-export function expMod(a: bigint, power: bigint, modulo: bigint) {
-  if (power === BIGINT_0) return BIGINT_1 % modulo
+/** Scan exponent bytes without repeatedly copying a shrinking BigInt. */
+function expModBytes(
+  a: bigint,
+  power: Uint8Array,
+  modulo: bigint,
+  paddedLength = power.length,
+): bigint {
+  if (modulo === BIGINT_1) return BIGINT_0
+  let first = 0
+  while (first < power.length && power[first] === 0) first++
+  if (first === power.length) return BIGINT_1 % modulo
+
+  a %= modulo
+  if (a === BIGINT_0 || a === BIGINT_1) return a
   let res = BIGINT_1
-  while (power > BIGINT_0) {
-    if (power & BIGINT_1) res = (res * a) % modulo
-    a = (a * a) % modulo
-    power >>= BIGINT_1
+  for (let i = first; i < paddedLength; i++) {
+    // Missing ABI bytes are virtual right padding, not an allocated buffer.
+    const byte = power[i] ?? 0
+    for (let mask = 0x80; mask !== 0; mask >>>= 1) {
+      res = (res * res) % modulo
+      if ((byte & mask) !== 0) res = (res * a) % modulo
+    }
   }
   return res
+}
+
+export function expMod(a: bigint, power: bigint, modulo: bigint): bigint {
+  return expModBytes(a, bigIntToBytes(power), modulo)
 }
 
 export function precompile05(opts: PrecompileInput): ExecResult {
@@ -119,8 +138,8 @@ export function precompile05(opts: PrecompileInput): ExecResult {
     }
   }
   const B = parseArg(data, bStart, bLen)
-  const E = parseArg(data, eStart, eLen)
-  const R = expMod(B, E, M)
+  const E = data.subarray(eStart, eStart + eLen)
+  const R = expModBytes(B, E, M, eLen)
   const res = setLengthLeft(R === BIGINT_0 ? new Uint8Array() : bigIntToBytes(R), mLen)
   if (opts._debug !== undefined) opts._debug(`${pName} return value=${bytesToHex(res)}`)
   return { executionGasUsed: gasUsed, returnValue: res }
