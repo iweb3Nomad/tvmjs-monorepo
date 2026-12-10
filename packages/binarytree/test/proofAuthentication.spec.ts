@@ -2,7 +2,7 @@ import { bytesToBits, concatBytes } from '@tvmjs/util'
 import { assert, describe, expect, it } from 'vitest'
 
 import {
-  type InternalBinaryNode,
+  InternalBinaryNode,
   createBinaryTree,
   decodeBinaryNode,
   isInternalBinaryNode,
@@ -159,6 +159,38 @@ describe('binary proof node shape authentication', () => {
   it.each([0, 31, 33])('rejects a proof request with a %i-byte key', async (length) => {
     await expect(verifyBinaryProof(new Uint8Array(32), new Uint8Array(length), [])).rejects.toThrow(
       /key/i,
+    )
+  })
+
+  it('rejects a forged all-null stem node proof', async () => {
+    const tree = await createBinaryTree()
+    const key = keyAt(0, 0x10, 5)
+    const emptyStem = StemBinaryNode.create(key.slice(0, 31))
+    const emptyStemRoot = tree['merkelize'](emptyStem)
+
+    await expect(verifyBinaryProof(emptyStemRoot, key, [emptyStem.serialize()])).rejects.toThrow(
+      'Invalid stem node: must contain at least one value',
+    )
+  })
+
+  it('rejects an internal node whose split non-32-byte child hashes collide with the trusted root', async () => {
+    const tree = await createBinaryTree()
+    const leftKey = keyAt(0, 0x10)
+    const rightKey = keyAt(0, 0x90)
+    await tree.put(leftKey.slice(0, 31), [leftKey[31]], [value])
+    await tree.put(rightKey.slice(0, 31), [rightKey[31]], [value])
+
+    const proof = await tree.createBinaryProof(leftKey)
+    const realRoot = decodeBinaryNode(proof[0]) as InternalBinaryNode
+    const combined = concatBytes(realRoot.getChild(0)!.hash, realRoot.getChild(1)!.hash)
+    const forgedRoot = InternalBinaryNode.create([
+      { hash: combined.slice(0, 16), path: realRoot.getChild(0)!.path },
+      { hash: combined.slice(16), path: realRoot.getChild(1)!.path },
+    ])
+    assert.deepEqual(tree['merkelize'](forgedRoot), tree.root())
+
+    await expect(verifyBinaryProof(tree.root(), leftKey, [forgedRoot.serialize()])).rejects.toThrow(
+      'Invalid child hash length: expected 32 bytes',
     )
   })
 })

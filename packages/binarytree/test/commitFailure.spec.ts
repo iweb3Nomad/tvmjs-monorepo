@@ -64,3 +64,56 @@ describe.each([0, 100])('BinaryTree final commit failure (cacheSize: %s)', (cach
     )
   })
 })
+
+describe.each([false, true])(
+  'BinaryTree direct write failure (root persistence: %s)',
+  (useRootPersistence) => {
+    const stemA = new Uint8Array(31).fill(1)
+    const stemB = new Uint8Array(31).fill(2)
+    const val1 = new Uint8Array(32).fill(1)
+    const val2 = new Uint8Array(32).fill(2)
+
+    it('preserves previous root on initial put, subsequent put, and stem delete failures so retries succeed', async () => {
+      const db = new MapDB<string, string | Uint8Array>()
+      const tree = await createBinaryTree({ db, useRootPersistence })
+      const diskFull = new Error('disk full')
+
+      // 1) Initial put (_createInitialNode) fails on db.put
+      vi.spyOn(db, 'put').mockRejectedValueOnce(diskFull)
+      await expect(tree.put(stemA, [0], [val1])).rejects.toBe(diskFull)
+      assert.deepEqual(tree.root(), tree.EMPTY_TREE_ROOT)
+      assert.deepEqual(await tree.get(stemA, [0]), [])
+
+      // Retry initial put succeeds
+      await tree.put(stemA, [0], [val1])
+      const rootAfterFirst = tree.root().slice()
+      assert.deepEqual(await tree.get(stemA, [0]), [val1])
+
+      // 2) Subsequent put (_put) fails on db.batch
+      vi.spyOn(db, 'batch').mockRejectedValueOnce(diskFull)
+      await expect(tree.put(stemB, [0], [val2])).rejects.toBe(diskFull)
+      assert.deepEqual(tree.root(), rootAfterFirst)
+      assert.deepEqual(await tree.get(stemA, [0]), [val1])
+      assert.deepEqual(await tree.get(stemB, [0]), [])
+
+      // Retry second put succeeds without manually restoring root
+      await tree.put(stemB, [0], [val2])
+      const rootAfterSecond = tree.root().slice()
+      assert.deepEqual(await tree.get(stemA, [0]), [val1])
+      assert.deepEqual(await tree.get(stemB, [0]), [val2])
+
+      // 3) Stem delete (_deleteStem) fails on db.batch
+      vi.spyOn(db, 'batch').mockRejectedValueOnce(diskFull)
+      await expect(tree.del(stemB, [0])).rejects.toBe(diskFull)
+      assert.deepEqual(tree.root(), rootAfterSecond)
+      assert.deepEqual(await tree.get(stemA, [0]), [val1])
+      assert.deepEqual(await tree.get(stemB, [0]), [val2])
+
+      // Retry delete succeeds
+      await tree.del(stemB, [0])
+      assert.deepEqual(tree.root(), rootAfterFirst)
+      assert.deepEqual(await tree.get(stemA, [0]), [val1])
+      assert.deepEqual(await tree.get(stemB, [0]), [])
+    })
+  },
+)

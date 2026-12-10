@@ -1115,23 +1115,27 @@ export class MerklePatriciaTrie {
       this._opts.keyPrefix ?? new Uint8Array(),
       trie._opts.keyPrefix ?? new Uint8Array(),
     )
-    if (this._opts.useNodePruning && !samePrefix) {
-      // A new namespace must establish its own tracking baseline, including
-      // when root() receives the same hash and therefore does not invalidate it.
+    if (!trie._opts.useNodePruning) {
+      return trie
+    }
+    if (!this._opts.useNodePruning || !samePrefix || this._activeNodeHashes === undefined) {
+      // A new namespace or newly enabled pruning must establish its own
+      // tracking baseline, including when root() receives the same hash or is checkpointed.
       trie._activeNodeHashes = new Set()
       trie._sharedNodeHashes = new Set()
       trie._dagTrackingComplete = false
-      trie._dagDeltaStack = includeCheckpoints
-        ? this._dagDeltaStack.map(() => ({
-            addedActive: new Set<string>(),
-            removedActive: new Set<string>(),
-            addedShared: new Set<string>(),
-            removedShared: new Set<string>(),
-            prevDagTrackingComplete: false,
-            trackingInvalidated: true,
-          }))
-        : []
-    } else if (this._opts.useNodePruning && this._activeNodeHashes !== undefined) {
+      trie._dagDeltaStack =
+        includeCheckpoints && this.hasCheckpoints()
+          ? this._db.checkpoints.map(() => ({
+              addedActive: new Set<string>(),
+              removedActive: new Set<string>(),
+              addedShared: new Set<string>(),
+              removedShared: new Set<string>(),
+              prevDagTrackingComplete: false,
+              trackingInvalidated: true,
+            }))
+          : []
+    } else {
       trie._activeNodeHashes = new Set(this._activeNodeHashes)
       trie._sharedNodeHashes = new Set(this._sharedNodeHashes)
       trie._dagTrackingComplete = this._dagTrackingComplete

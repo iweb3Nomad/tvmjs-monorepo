@@ -1074,5 +1074,56 @@ describe('Pruned trie tests', () => {
       assert.isTrue(equalsBytes(readC!, valC))
       assert.isTrue(await trie.verifyPrunedIntegrity(), 'integrity check passes')
     })
+
+    it('respects target useNodePruning override on shallowCopy (both disabling and enabling)', async () => {
+      // Disabling pruning on shallowCopy must not copy or populate pruning DAG sets.
+      const pruned = new MerklePatriciaTrie({ useNodePruning: true })
+      await pruned.put(utf8ToBytes('acct-a'), new Uint8Array(32).fill(0x11))
+      await pruned.put(utf8ToBytes('acct-b'), new Uint8Array(32).fill(0x22))
+      assert.isDefined(pruned['_activeNodeHashes'])
+      assert.isAbove(pruned['_activeNodeHashes']!.size, 0)
+
+      const unprunedCopy = pruned.shallowCopy(false, { useNodePruning: false })
+      assert.isUndefined(unprunedCopy['_activeNodeHashes'])
+      assert.isUndefined(unprunedCopy['_sharedNodeHashes'])
+      await unprunedCopy.put(utf8ToBytes('slot-1'), new Uint8Array(32).fill(0x33))
+      assert.isUndefined(unprunedCopy['_activeNodeHashes'])
+      assert.isUndefined(unprunedCopy['_sharedNodeHashes'])
+
+      // Enabling pruning on a checkpointed non-pruning trie whose checkpoint empties the root
+      // must invalidate tracking on revert so shared nodes are preserved instead of deleted.
+      const unpruned = new MerklePatriciaTrie({ useNodePruning: false })
+      const val44 = new Uint8Array(32).fill(0x44)
+      const val55 = new Uint8Array(32).fill(0x55)
+      const k1a = hexToBytes('0x1001')
+      const k1b = hexToBytes('0x1002')
+      const k2a = hexToBytes('0x2001')
+      const k2b = hexToBytes('0x2002')
+      await unpruned.put(k1a, val44)
+      await unpruned.put(k1b, val55)
+      await unpruned.put(k2a, val44)
+      await unpruned.put(k2b, val55)
+
+      unpruned.checkpoint()
+      await unpruned.del(k1a)
+      await unpruned.del(k1b)
+      await unpruned.del(k2a)
+      await unpruned.del(k2b)
+      assert.isTrue(equalsBytes(unpruned.root(), unpruned.EMPTY_TRIE_ROOT))
+
+      const prunedCopy = unpruned.shallowCopy(true, { useNodePruning: true })
+      await prunedCopy.revert()
+      await prunedCopy.del(k2b)
+      assert.isTrue(equalsBytes((await prunedCopy.get(k1a))!, val44))
+      assert.isTrue(equalsBytes((await prunedCopy.get(k1b))!, val55))
+      assert.isTrue(equalsBytes((await prunedCopy.get(k2a))!, val44))
+      assert.isNull(await prunedCopy.get(k2b))
+      // Subsequent overwrite of a shared branch must keep sibling keys readable (no shared-node deletion).
+      const val99 = new Uint8Array(32).fill(0x99)
+      await prunedCopy.put(k1a, val99)
+      assert.isTrue(equalsBytes((await prunedCopy.get(k1a))!, val99))
+      assert.isTrue(equalsBytes((await prunedCopy.get(k1b))!, val55))
+      assert.isTrue(equalsBytes((await prunedCopy.get(k2a))!, val44))
+    })
   })
 })

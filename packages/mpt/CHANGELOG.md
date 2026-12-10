@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/)
 
 ## 1.0.3
 
+- Apply the target `useNodePruning` option during `shallowCopy()` so non-pruning copies do not clone or grow DAG tracking sets and newly pruned copies rebuild tracking safely on revert.
+- Fix inline node handling in `asyncWalk` traversal and preserve shared pruning references across reopened roots.
 - Allow `TrieShallowCopyOpts` to override node pruning and root persistence for an individual shallow copy.
 - Verify and restore proof roots when the trie database uses a key prefix.
 
@@ -18,6 +20,7 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/)
 - Return `null` from `verifyMPTWithMerkleProof()` for an empty proof against the trusted empty trie root.
 - Treat zero-valued genesis storage slots as absent when deriving the state root, matching VM initialization. Existing custom chains whose final genesis allocations include explicit zeros may see a genesis hash mismatch when reopening their database with the same allocations.
 - Preserve branch values and prefixed database keys when deleting nodes; authenticate range-proof boundaries without accepting a different trie root.
+- Detect range-proof branch fork points by nibble divergence rather than child hash equality, and reject empty key lists or out-of-bounds keys in two-edge range proofs.
 - Restore the outermost checkpoint root when discarding checkpoints or calling `shallowCopy(false)`. Retain rollback information after failed writes and keep persisted roots aligned with committed nodes.
 - Preserve shared nodes during pruning, rebuild tracking for existing roots and changed prefixes, and maintain checkpoint deltas without cloning the full graph on every checkpoint.
 - Publish before `@tvmjs/block@1.2.1`, `@tvmjs/blockchain@1.3.0`, `@tvmjs/statemanager@1.3.0` and `@tvmjs/vm@1.2.1`; each pins `@tvmjs/mpt@1.0.3`.

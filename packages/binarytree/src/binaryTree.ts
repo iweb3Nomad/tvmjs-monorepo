@@ -343,11 +343,12 @@ export class BinaryTree {
       )
     }
 
-    this.root(this.merkelize(rootNode))
-    putStack.push([this._root, rootNode])
-    this.DEBUG && this.debug(`Updated root hash to ${bytesToHex(this._root)}`, ['put'])
+    const newRoot = this.merkelize(rootNode)
+    putStack.push([newRoot, rootNode])
     await this.saveStack(putStack)
-    await this.persistRoot()
+    await this.persistRoot(newRoot)
+    this.root(newRoot)
+    this.DEBUG && this.debug(`Updated root hash to ${bytesToHex(this._root)}`, ['put'])
   }
 
   /**
@@ -397,10 +398,11 @@ export class BinaryTree {
       replacement = { hash, path }
     }
 
-    this.root(replacement === null ? this.EMPTY_TREE_ROOT : replacement.hash)
-    this.DEBUG && this.debug(`Updated root hash to ${bytesToHex(this._root)}`, ['put'])
+    const newRoot = replacement === null ? this.EMPTY_TREE_ROOT : replacement.hash
     await this.saveStack(putStack)
-    await this.persistRoot()
+    await this.persistRoot(newRoot)
+    this.root(newRoot)
+    this.DEBUG && this.debug(`Updated root hash to ${bytesToHex(this._root)}`, ['put'])
   }
 
   private async _loadNode(hash: Uint8Array): Promise<BinaryNode> {
@@ -597,9 +599,10 @@ export class BinaryTree {
       initialNode.setValue(indexes[i], values[i])
     }
     if (initialNode.values.every((value) => value === null)) return
-    this.root(this.merkelize(initialNode))
-    await this._db.put(this.root(), initialNode.serialize())
-    await this.persistRoot()
+    const newRoot = this.merkelize(initialNode)
+    await this._db.put(newRoot, initialNode.serialize())
+    await this.persistRoot(newRoot)
+    this.root(newRoot)
   }
 
   /**
@@ -676,9 +679,9 @@ export class BinaryTree {
   /**
    * Persists the root hash in the underlying database
    */
-  async persistRoot() {
+  async persistRoot(root = this.root()) {
     if (this._opts.useRootPersistence === true) {
-      await this._db.put(ROOT_DB_KEY, this.root())
+      await this._db.put(ROOT_DB_KEY, root)
     }
   }
 
