@@ -1,5 +1,3 @@
-import type { Types } from 'tronweb'
-
 import type { SignedTronTx } from './dialect/tron/wallet/types.ts'
 import type {
   AbiEntry,
@@ -60,10 +58,30 @@ export interface TronTransaction<
 /** Binary transactions may carry exact int64 envelope values beyond the JSON builders' range. */
 export type StoredTronTransaction = TronTransaction<ContractName, number | bigint>
 
+// Match the SDK's string enum declaration so transfer results remain assignable to
+// TronWeb signing APIs without loading its unrelated declaration dependencies.
+export declare enum ContractType {
+  TransferContract = 'TransferContract',
+}
+
+/** JSON builders keep transfer amounts and fee limits within the safe number range. */
+export interface TransferTransaction extends Omit<TronTransaction<'TransferContract'>, 'raw_data'> {
+  visible: boolean
+  raw_data: Omit<TronTransaction<'TransferContract'>['raw_data'], 'contract' | 'fee_limit'> & {
+    contract: {
+      type: ContractType.TransferContract
+      parameter: {
+        type_url: string
+        value: { owner_address: string; to_address: string; amount: number }
+      }
+      Permission_id?: number
+    }[]
+    fee_limit?: number
+  }
+}
+
 export type TransactionBuildResult<C extends ContractName = ContractName> =
-  | (C extends 'TransferContract'
-      ? Types.Transaction<Types.TransferContract>
-      : TronTransaction<C> & { visible: boolean })
+  | (C extends 'TransferContract' ? TransferTransaction : TronTransaction<C> & { visible: boolean })
   | RPCError
 
 export interface PermissionKey {

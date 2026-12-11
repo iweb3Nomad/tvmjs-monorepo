@@ -315,10 +315,23 @@ note(`head block ${esm.stdout.trim()}`)
 // ---- the declarations a TypeScript caller compiles against ----
 note = step('type declarations resolve and hold')
 const compiles = `import { TronNode, TronProvider } from '@tvmjs/client'
-import type { AdminApi, ClientConfig, DebugApi, NodeAccounts, NodeBlock, TreApi } from '@tvmjs/client'
+import type { AdminApi, ClientConfig, DebugApi, NodeAccounts, NodeBlock, TransferContractType, TransferTransaction, TreApi } from '@tvmjs/client'
 const config: ClientConfig = { runtime: { maxTraceBytes: 64 * 1024, logger: { log: (line: string) => {} } } }
 export const node = TronNode.create(config)
 export const defaultNode = TronNode.create()
+export async function makeTransfer(provider: TronProvider) {
+  const transfer = await provider.request({ method: 'wallet/createtransaction', params: {
+    owner_address: 'owner', to_address: 'receiver', amount: 1,
+  } })
+  if ('Error' in transfer) throw new Error(transfer.Error)
+  return transfer
+}
+export async function makeTransferContract(provider: TronProvider) {
+  return (await makeTransfer(provider)).raw_data.contract[0]
+}
+export async function makeTransferContractType(provider: TronProvider) {
+  return (await makeTransfer(provider)).raw_data.contract[0].type
+}
 export async function query() {
   const started = await node
   const provider = new TronProvider(started)
@@ -337,6 +350,13 @@ export async function query() {
   await admin.accountsGeneration()
   const trace = await debug.traceTransaction('0x' + '00'.repeat(32))
   const failed: boolean = trace.failed
+  const transfer: TransferTransaction = await makeTransfer(provider)
+  const amount: number = transfer.raw_data.contract[0].parameter.value.amount
+  const contractType: 'TransferContract' = transfer.raw_data.contract[0].type
+  const enumType: TransferContractType.TransferContract = transfer.raw_data.contract[0].type
+  const visible: boolean = transfer.visible
+  // @ts-expect-error Transfer amounts remain typed, rather than becoming any.
+  const invalidAmount: string = transfer.raw_data.contract[0].parameter.value.amount
   return provider.request({ method: 'wallet/getnowblock' })
 }
 `
@@ -345,7 +365,14 @@ const contradicts = `import { TronNode } from '@tvmjs/client'
 export const wrong: number = TronNode.create()
 `
 const tsc = join(root, 'node_modules', 'typescript', 'bin', 'tsc')
-for (const mode of ['nodenext', 'node16', 'bundler']) {
+for (const [mode, extension] of [
+  ['nodenext', 'mts'],
+  ['nodenext', 'cts'],
+  ['node16', 'mts'],
+  ['node16', 'cts'],
+  ['bundler', 'ts'],
+]) {
+  const consumer = `consumer.${extension}`
   writeFileSync(
     join(install, 'tsconfig.json'),
     JSON.stringify({
@@ -354,23 +381,29 @@ for (const mode of ['nodenext', 'node16', 'bundler']) {
         moduleResolution: mode,
         target: 'es2022',
         strict: true,
-        noEmit: true,
-        skipLibCheck: true,
+        declaration: true,
+        emitDeclarationOnly: true,
+        outDir: `declarations/${mode}-${extension}`,
+        // Only Node16 CommonJS rejects declarations referencing ESM-only Noble dependencies.
+        skipLibCheck: mode === 'node16' && extension === 'cts',
       },
-      files: ['consumer.ts'],
+      files: [consumer],
     }),
   )
-  writeFileSync(join(install, 'consumer.ts'), compiles)
+  writeFileSync(join(install, consumer), compiles)
   const typed = run('node', [tsc, '-p', '.'], install)
-  if (typed.code !== 0) fail(`types (${mode})`, typed.out.slice(-400))
+  if (typed.code !== 0) fail(`types (${mode}, .${extension})`, typed.out.slice(-400))
 
-  writeFileSync(join(install, 'consumer.ts'), contradicts)
+  writeFileSync(join(install, consumer), contradicts)
   const caught = run('node', [tsc, '-p', '.'], install)
   if (caught.code === 0) {
-    fail(`types (${mode})`, 'a type error went unreported: the declarations are not being read')
+    fail(
+      `types (${mode}, .${extension})`,
+      'a type error went unreported: the declarations are not being read',
+    )
   }
 }
-note('nodenext, node16, bundler')
+note('strict nodenext, node16 ESM, bundler + declaration emit; node16 CJS')
 
 // ---- the command the package installs ----
 note = step('the installed command serves')
